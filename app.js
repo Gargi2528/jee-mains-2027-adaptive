@@ -22,6 +22,8 @@
     papers: 'jee_papers_v1',
     attempts: 'jee_attempts_v1',
   };
+  const STORAGE_BACKUP_KEY = 'jee_history_backup_v1';
+  const STORAGE_KEYS = new Set(Object.values(K));
 
   const SUBJECTS = ['Physics', 'Chemistry', 'Mathematics'];
   const MODES = [
@@ -34,17 +36,110 @@
     { value: 'weak-topic', label: 'Weak-topic Revision', desc: 'Adaptive: prioritizes your weak/incorrect topics.' },
   ];
 
+  function num(v, fb) { const n = Number(v); return Number.isFinite(n) ? n : fb; }
+  function coerceArray(v, legacyKeys) {
+    if (Array.isArray(v)) return v;
+    if (v && typeof v === 'object') {
+      for (const key of legacyKeys) if (Array.isArray(v[key])) return v[key];
+    }
+    return null;
+  }
+  function defaultProfile() {
+    return { id:'student_local', name:'Student', targetAccuracy:90, testsAttempted:0, totalQuestionsAttempted:0, overallAccuracy:0, topicStats:{}, chapterStats:{}, recentScores:[], storageVersion:1 };
+  }
+  function normalizeProfile(v) {
+    const d = defaultProfile();
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return d;
+    const p = Object.assign({}, d, v);
+    p.topicStats = v.topicStats && typeof v.topicStats === 'object' && !Array.isArray(v.topicStats) ? v.topicStats : {};
+    p.chapterStats = v.chapterStats && typeof v.chapterStats === 'object' && !Array.isArray(v.chapterStats) ? v.chapterStats : {};
+    p.recentScores = coerceArray(v.recentScores, []) || [];
+    p.testsAttempted = num(v.testsAttempted, 0);
+    p.totalQuestionsAttempted = num(v.totalQuestionsAttempted, 0);
+    p.overallAccuracy = num(v.overallAccuracy, 0);
+    p.targetAccuracy = num(v.targetAccuracy, 90);
+    return p;
+  }
+  function normalizePaper(p) {
+    if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
+    const base = { id:'', createdAt:'', mode:'', config:{ name:'Test', subjects:[], durationMinutes:60, marksCorrect:4, marksIncorrect:-1, maxMarks:0 }, selectedChapters:[], questionIds:[] };
+    const out = Object.assign({}, base, p);
+    out.config = Object.assign({}, base.config, p.config && typeof p.config === 'object' && !Array.isArray(p.config) ? p.config : {});
+    out.config.subjects = coerceArray(out.config.subjects, []) || [];
+    out.selectedChapters = coerceArray(out.selectedChapters, []) || [];
+    out.questionIds = coerceArray(out.questionIds, []) || [];
+    return out;
+  }
+  function normalizeAttempt(a) {
+    if (!a || typeof a !== 'object' || Array.isArray(a)) return null;
+    const out = Object.assign({ responses:{}, currentIndex:0 }, a);
+    out.responses = out.responses && typeof out.responses === 'object' && !Array.isArray(out.responses) ? out.responses : {};
+    out.currentIndex = num(out.currentIndex, 0);
+    if (out.score && typeof out.score === 'object' && !Array.isArray(out.score)) {
+      const s = Object.assign({ questionResults:[], subjectScores:[], chapterAccuracy:[], difficultyPerformance:[], weakestChapters:[], strongestChapters:[] }, out.score);
+      s.questionResults = coerceArray(s.questionResults, []) || [];
+      s.subjectScores = coerceArray(s.subjectScores, []) || [];
+      s.chapterAccuracy = coerceArray(s.chapterAccuracy, []) || [];
+      s.difficultyPerformance = coerceArray(s.difficultyPerformance, []) || [];
+      s.weakestChapters = coerceArray(s.weakestChapters, []) || [];
+      s.strongestChapters = coerceArray(s.strongestChapters, []) || [];
+      out.score = s;
+    }
+    return out;
+  }
+  function readJSON(k, fb) {
+    try {
+      const raw = localStorage.getItem(k);
+      if (raw === null || raw === '') return fb;
+      const v = JSON.parse(raw);
+      return v === null || v === undefined ? fb : v;
+    } catch { return fb; }
+  }
+  function safeSet(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { console.warn('Storage write failed', k, e); } }
+  function isValidStored(k, v) {
+    if (v === null || v === undefined) return false;
+    if (k === K.profile) return typeof v === 'object' && !Array.isArray(v);
+    return Array.isArray(v);
+  }
+  function storageSnapshot() {
+    const s = readJSON(STORAGE_BACKUP_KEY, {});
+    return s && typeof s === 'object' && !Array.isArray(s) ? s : {};
+  }
   function uid(p) { return p + '_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 9); }
-  function read(k, fb) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : fb; } catch { return fb; } }
-  function write(k, v) { localStorage.setItem(k, JSON.stringify(v)); }
-  function getProfile() { return read(K.profile, { id:'student_local', name:'Student', targetAccuracy:90, testsAttempted:0, totalQuestionsAttempted:0, overallAccuracy:0, topicStats:{}, chapterStats:{}, recentScores:[] }); }
-  function saveProfile(p) { write(K.profile, p); }
-  function getPapers() { return read(K.papers, []); }
+  function read(k, fb) { const v = readJSON(k, undefined); return v === undefined ? fb : v; }
+  function write(k, v) {
+    if (STORAGE_KEYS.has(k)) {
+      const prev = readJSON(k, undefined);
+      if (isValidStored(k, prev)) {
+        const s = storageSnapshot();
+        s[k] = prev;
+        safeSet(STORAGE_BACKUP_KEY, s);
+      }
+    }
+    safeSet(k, v);
+  }
+  function restoreStorage() {
+    const backup = storageSnapshot();
+    for (const key of Object.values(K)) {
+      const current = readJSON(key, undefined);
+      if (isValidStored(key, current)) continue;
+      const saved = backup[key];
+      const restored = key === K.profile
+        ? (saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : null)
+        : coerceArray(saved, [key === K.papers ? 'papers' : 'attempts']);
+      if (restored) safeSet(key, restored);
+      else if (current === undefined) safeSet(key, key === K.profile ? defaultProfile() : []);
+    }
+  }
+  restoreStorage();
+  function getProfile() { return normalizeProfile(read(K.profile, defaultProfile())); }
+  function saveProfile(p) { write(K.profile, normalizeProfile(p)); }
+  function getPapers() { return (coerceArray(read(K.papers, []), ['papers']) || []).map(normalizePaper).filter(Boolean); }
   function getPaper(id) { return getPapers().find(p => p.id === id); }
-  function savePaper(p) { const a = getPapers(); a.unshift(p); write(K.papers, a); }
-  function getAttempts() { return read(K.attempts, []); }
+  function savePaper(p) { const a = getPapers(); a.unshift(normalizePaper(p) || p); write(K.papers, a); }
+  function getAttempts() { return (coerceArray(read(K.attempts, []), ['attempts']) || []).map(normalizeAttempt).filter(Boolean); }
   function getAttempt(id) { return getAttempts().find(a => a.id === id); }
-  function saveAttempt(a) { const all = getAttempts(); const i = all.findIndex(x => x.id === a.id); if (i >= 0) all[i] = a; else all.unshift(a); write(K.attempts, all); }
+  function saveAttempt(a) { const all = getAttempts(); const next = normalizeAttempt(a) || a; const i = all.findIndex(x => x.id === next.id); if (i >= 0) all[i] = next; else all.unshift(next); write(K.attempts, all); }
 
   function configFor(subjects) {
     const full = subjects.length === 3;
@@ -210,10 +305,11 @@
   }
 
   function updateProfile(profile, report) {
-    const p = JSON.parse(JSON.stringify(profile));
+    const p = normalizeProfile(profile);
+    const results = coerceArray(report.questionResults, []) || [];
     p.testsAttempted++;
-    p.totalQuestionsAttempted += report.correct + report.incorrect;
-    for (const r of report.questionResults) {
+    p.totalQuestionsAttempted += num(report.correct, 0) + num(report.incorrect, 0);
+    for (const r of results) {
       const k = tk(r.subject,r.chapter,r.topic);
       const t = p.topicStats[k] || { subject:r.subject, chapter:r.chapter, topic:r.topic, attempted:0, correct:0, incorrect:0, unattempted:0, totalTimeSec:0, lastSeen:new Date().toISOString(), lastResult:'unattempted', streakWrong:0 };
       if (r.status==='correct') { t.attempted++; t.correct++; t.streakWrong=0; t.lastResult='correct'; }
@@ -265,7 +361,16 @@
   }
   function badge(q) {
     const source = [q.sourceInstitution, q.examYear, q.sourceQuestionNumber ? 'Q'+q.sourceQuestionNumber : ''].filter(Boolean).join(' · ');
-    return '<span class="badge '+q.difficulty.toLowerCase()+'">'+esc(q.difficulty)+'</span> <span class="badge '+(q.origin==='PYQ'?'pyq':'pattern')+'">'+esc(q.origin)+'</span>'+(source?' <span class="muted" style="font-size:12px">'+esc(source)+'</span>':'');
+    return '<span class="badge '+String(q.difficulty || 'medium').toLowerCase()+'">'+esc(q.difficulty || 'Medium')+'</span> <span class="badge '+(q.origin==='Institute'?'pattern':'pyq')+'">'+esc(q.origin || 'PYQ')+'</span>'+(source?' <span class="muted" style="font-size:12px">'+esc(source)+'</span>':'');
+  }
+  function solutionHtml(q) {
+    const s = q.solution;
+    if (typeof s === 'string' || !s || typeof s !== 'object') {
+      return '<div class="solution"><h4>Solution</h4><div>'+esc(s || 'Verified answer from the cited source.')+'</div></div>';
+    }
+    const steps = coerceArray(s.steps, []) || [];
+    const traps = Array.isArray(s.traps) ? s.traps.map(esc).join('; ') : esc(s.traps || '—');
+    return '<div class="solution"><h4>Solution & Exam Trick</h4><div><strong>Correct approach:</strong> '+esc(s.correctApproach || '—')+'</div><div class="kv"><strong>Steps:</strong><ul>'+steps.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul></div><div class="kv"><strong>Shortcut / exam trick:</strong> '+esc(s.shortcut || '—')+'</div><div class="kv"><strong>Common traps:</strong> '+traps+'</div><div class="kv"><strong>Key formula/concept:</strong> '+esc(s.keyFormula || '—')+'</div><div class="kv"><strong>How to recognize similar questions:</strong> '+esc(s.recognition || '—')+'</div>'+((coerceArray(q.commonMistakes, []) || []).length?'<div class="kv"><strong>Common mistakes:</strong> '+(coerceArray(q.commonMistakes, []) || []).map(esc).join('; ')+'</div>':'')+'</div>';
   }
   function layout(shellClass, inner) {
     return '<div class="'+(shellClass||'app-shell')+'">'+inner+'</div>';
@@ -542,13 +647,13 @@
       '<div class="card" style="margin-bottom:20"><h3>Difficulty-wise Performance</h3><div class="grid grid-3">'+r.difficultyPerformance.map(d=>'<div style="padding:12px;background:#f8fafb;border-radius:8px;border:1px solid #e8ecef"><div style="font-weight:700;margin-bottom:4px">'+d.difficulty+'</div><div style="font-size:22px;font-weight:700;color:'+(d.accuracy>=75?'#1a7a55':d.accuracy>=50?'#b86a00':'#c0392b')+'">'+d.accuracy.toFixed(0)+'%</div><div class="muted">'+d.correct+'/'+d.attempted+' correct (attempted)</div></div>').join('')+'</div></div>'+
       '<div class="card"><div style="display:flex;justify-content:space-between;gap:12;alignItems:center;flex-wrap:wrap;margin-bottom:12"><h3 style="margin:0">Question-wise Analysis & Solutions</h3><div style="display:flex;gap:8;flex-wrap:wrap"><select id="subFilter"><option value="All">All Subjects</option>'+paper.config.subjects.map(s=>'<option value="'+s+'" '+(resultFilter.subject===s?'selected':'')+'>'+s+'</option>').join('')+'</select><select id="statusFilter"><option value="all">All Questions</option><option value="incorrect" '+(resultFilter.status==='incorrect'?'selected':'')+'>Incorrect Only</option><option value="unattempted" '+(resultFilter.status==='unattempted'?'selected':'')+'>Unattempted Only</option><option value="correct" '+(resultFilter.status==='correct'?'selected':'')+'>Correct Only</option></select></div></div>'+
       (results.length===0?'<div class="empty">No questions in this filter.</div>':results.map(res=>{
-        const q=QMAP.get(res.questionId); if(!q) return '';
+        const q=QMAP.get(res.questionId) || { subject:res.subject||'Unknown', chapter:res.chapter||'Unknown', topic:res.topic||'Unknown', difficulty:res.difficulty||'Medium', type:res.type||'MCQ', origin:res.origin||'PYQ', statement:'This question is no longer in the active verified bank; stored result metadata is shown.', options:[], correctAnswer:res.correct??'', solution:'Verified answer stored with the original attempt.' };
         const qNo=displayQuestionNo(paper,r.questionResults.indexOf(res),subIdx);
         return '<div class="result-q '+res.status+'"><div class="rq-head"><div><span style="font-weight:700;margin-right:8">Q'+qNo+'.</span><span class="muted">'+esc(q.subject)+' • '+esc(q.chapter)+' • '+esc(q.topic)+'</span></div><div style="display:flex;gap:6;alignItems:center;flex-wrap:wrap">'+badge(q)+'<span class="pill '+(res.status==='correct'?'ok':res.status==='incorrect'?'bad':'neu')+'">'+(res.status==='correct'?'Correct (+'+res.marks+')':res.status==='incorrect'?'Incorrect ('+res.marks+')':'Unattempted (0)')+'</span></div></div>'+
           '<div class="rq-statement">'+esc(q.statement)+'</div>'+
           (q.options?'<div style="margin-bottom:10;font-size:13px">'+q.options.map(o=>{const cor=o.id===q.correctAnswer, sel=o.id===res.selected;return '<div style="padding:6px 8px;margin-bottom:4px;border-radius:6px;background:'+(cor?'#e9f7ee':sel?'#fdeaea':'#fafbfc')+';border:1px solid '+(cor?'#bfe2c9':sel?'#efcaca':'#eef1f4')+'"><strong>'+o.id+'.</strong> '+esc(o.text)+(cor?' <span style="margin-left:8px;color:#1a7a55;font-weight:700">(Correct)</span>':'')+(sel&&!cor?' <span style="margin-left:8px;color:#c0392b;font-weight:700">(Your answer)</span>':'')+(sel&&cor?' <span style="margin-left:8px;color:#1a7a55;font-weight:700">(Your answer)</span>':'')+'</div>';}).join('')+'</div>':'')+
           '<div class="rq-answers"><span><strong>Your answer:</strong> '+(res.selected??'<span class="muted">Not answered</span>')+'</span><span><strong>Correct answer:</strong> <span style="color:#1a7a55;font-weight:700">'+esc(q.correctAnswer)+'</span></span><span><strong>Time:</strong> '+res.timeSpentSec+'s</span>'+(res.status!=='correct'?'<span><strong>Mistake type:</strong> <span style="color:#a04a1a">'+esc(res.mistakeCategory)+'</span></span>':'')+'</div>'+
-          '<div class="solution"><h4>Solution & Exam Trick</h4><div><strong>Correct approach:</strong> '+esc(q.solution.correctApproach)+'</div><div class="kv"><strong>Steps:</strong><ul>'+q.solution.steps.map(s=>'<li>'+esc(s)+'</li>').join('')+'</ul></div><div class="kv"><strong>Shortcut / exam trick:</strong> '+esc(q.solution.shortcut)+'</div><div class="kv"><strong>Common traps:</strong> '+esc(q.solution.traps)+'</div><div class="kv"><strong>Key formula/concept:</strong> '+esc(q.solution.keyFormula)+'</div><div class="kv"><strong>How to recognize similar questions:</strong> '+esc(q.solution.recognition)+'</div>'+((q.commonMistakes||[]).length?'<div class="kv"><strong>Common mistakes:</strong> '+q.commonMistakes.map(esc).join('; ')+'</div>':'')+'</div></div>';
+          solutionHtml(q)+'</div>';
       }).join(''))+'</div></div>');
     const sf=document.getElementById('subFilter'); if(sf) sf.addEventListener('change',e=>{resultFilter.subject=e.target.value;renderResult(attemptId);});
     const stf=document.getElementById('statusFilter'); if(stf) stf.addEventListener('change',e=>{resultFilter.status=e.target.value;renderResult(attemptId);});
@@ -563,7 +668,8 @@
       '<div class="page"><h1 class="page-title">History & Performance</h1><p class="page-sub">All completed attempts are stored locally and used by the adaptive engine for the next paper.</p>'+
       '<div class="grid grid-3" style="margin-bottom:20">'+card('Total Tests',p.testsAttempted,'','')+card('Overall Accuracy',p.testsAttempted?p.overallAccuracy.toFixed(1)+'%':'—','',p.overallAccuracy>=90?'good':'warn')+card('Questions Attempted',p.totalQuestionsAttempted,'','')+'</div>'+
       '<div class="card" style="margin-bottom:20"><h3>Recent Score Trend</h3>'+(p.recentScores.length===0?'<div class="muted">No scores yet.</div>':'<div class="bar-chart">'+p.recentScores.slice(0,10).map(s=>{const pct=s.max?s.score/s.max*100:0;return '<div class="bar-row"><div class="bar-label">'+new Date(s.date).toLocaleDateString()+'</div><div class="bar-track"><div class="bar-fill" style="width:'+Math.max(pct,2)+'%;background:'+(pct>=70?'#2e9b5a':pct>=45?'#e09a2a':'#d9534f')+'"></div></div><div class="bar-val">'+s.score+'/'+s.max+'</div></div>';}).join('')+'</div>')+'</div>'+
-      '<div class="card"><h3>All Attempts</h3>'+(attempts.length===0?'<div class="empty">No attempts yet.</div>':'<table><thead><tr><th>Date</th><th>Mode</th><th>Subjects</th><th>Score</th><th>Accuracy</th><th>Time</th><th></th></tr></thead><tbody>'+attempts.map(a=>{const pp=papers.find(x=>x.id===a.paperId);return '<tr><td>'+new Date(a.submittedAt).toLocaleString()+'</td><td>'+esc(pp?.mode||'-')+'</td><td>'+esc(pp?.config.subjects.join(', '))+'</td><td style="font-weight:600">'+a.score.totalScore+'/'+a.score.maxMarks+'</td><td style="color:'+(a.score.accuracy>=75?'#1a7a55':'#b86a00')+';font-weight:600">'+a.score.accuracy.toFixed(1)+'%</td><td>'+Math.round(a.score.totalTimeSec/60)+' min</td><td><a class="btn btn-secondary btn-sm" href="#/result/'+a.id+'">Analysis</a></td></tr>';}).join('')+'</tbody></table>')+'</div></div>');
+      '<div class="card"><h3>All Attempts</h3>'+(attempts.length===0?'<div class="empty">No attempts yet.</div>':'<table><thead><tr><th>Date</th><th>Mode</th><th>Subjects</th><th>Score</th><th>Accuracy</th><th>Time</th><th></th></tr></thead><tbody>'+attempts.map(a=>{const pp=papers.find(x=>x.id===a.paperId);return '<tr><td>'+new Date(a.submittedAt).toLocaleString()+'</td><td>'+esc(pp?.mode||'-')+'</td><td>'+esc((pp?.config?.subjects || []).join(', ') || '-')
++'</td><td style="font-weight:600">'+a.score.totalScore+'/'+a.score.maxMarks+'</td><td style="color:'+(a.score.accuracy>=75?'#1a7a55':'#b86a00')+';font-weight:600">'+a.score.accuracy.toFixed(1)+'%</td><td>'+Math.round(a.score.totalTimeSec/60)+' min</td><td><a class="btn btn-secondary btn-sm" href="#/result/'+a.id+'">Analysis</a></td></tr>';}).join('')+'</tbody></table>')+'</div></div>');
   }
 
   function router() {
