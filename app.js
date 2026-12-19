@@ -1,8 +1,22 @@
 (function () {
   'use strict';
 
-  const QS = window.JEE_QUESTIONS || [];
+  const ALL_QUESTIONS = window.JEE_QUESTIONS || [];
+  const KNOWN_SOURCE_INSTITUTIONS = new Set(['NTA','Allen Career Institute','Aakash Institute','FIITJEE','Resonance','Narayana']);
+  const REQUIRED_SOURCE_FIELDS = ['statement','sourceInstitution','sourceDocumentTitle','examYear','chapter','topic','sourceQuestionNumber','sourceUrlOrReference','verifiedAnswerStatus','solution'];
+  function isAuthenticatedQuestion(q) {
+    if (!q || typeof q !== 'object') return false;
+    if (REQUIRED_SOURCE_FIELDS.some(f => !q[f] || String(q[f]).trim() === '')) return false;
+    if (!KNOWN_SOURCE_INSTITUTIONS.has(q.sourceInstitution) && q.sourceInstitutionVerified !== true) return false;
+    if (q.origin !== 'PYQ' && q.origin !== 'Institute') return false;
+    if (q.verifiedAnswerStatus !== 'verified') return false;
+    if (!q.correctAnswer || String(q.correctAnswer).trim() === '') return false;
+    if (q.type === 'MCQ' && (!Array.isArray(q.options) || q.options.length < 2)) return false;
+    return true;
+  }
+  const QS = ALL_QUESTIONS.filter(isAuthenticatedQuestion);
   const QMAP = new Map(QS.map(q => [q.id, q]));
+  const REJECTED_QUESTION_COUNT = ALL_QUESTIONS.length - QS.length;
   const K = {
     profile: 'jee_profile_v1',
     papers: 'jee_papers_v1',
@@ -16,7 +30,7 @@
     { value: 'chapter-wise', label: 'Chapter-wise', desc: 'Pick chapters within a subject.' },
     { value: 'topic-wise', label: 'Topic-wise', desc: 'Focus on specific topics/chapters.' },
     { value: 'mixed', label: 'Mixed Chapters', desc: 'Select multiple chapters across a subject.' },
-    { value: 'pyq', label: 'PYQ Practice', desc: 'Only items labeled PYQ (none in demo bank; verify with official NTA papers).' },
+    { value: 'pyq', label: 'PYQ Practice', desc: 'Only official NTA PYQs with verified source metadata.' },
     { value: 'weak-topic', label: 'Weak-topic Revision', desc: 'Adaptive: prioritizes your weak/incorrect topics.' },
   ];
 
@@ -83,22 +97,21 @@
       return true;
     };
     const all = QS.filter(match);
-    let selected = [];
+    const selected = [];
+    const counts = {};
+    let shortened = false;
     for (const subj of opts.subjects) {
       const pool = all.filter(q => q.subject === subj);
       const mcq = pool.filter(q => q.type === 'MCQ');
       const num = pool.filter(q => q.type === 'NUMERICAL');
+      if (mcq.length < opts.config.sectionAMcq || num.length < opts.config.sectionBNumerical) shortened = true;
       const adaptive = opts.mode === 'weak-topic' || opts.mode === 'full-mock' || opts.mode === 'full-subject' || opts.mode === 'mixed';
       const useAdaptive = adaptive && profile.testsAttempted > 0;
       const pick = useAdaptive ? adaptivePick : pickN;
-      let m = pick(mcq, opts.config.sectionAMcq, profile);
-      let nq = pick(num, opts.config.sectionBNumerical, profile);
-      const combined = m.concat(nq);
-      if (combined.length < opts.config.sectionAMcq + opts.config.sectionBNumerical) {
-        const rem = pool.filter(q => !combined.some(c => c.id === q.id));
-        combined.push(...pickN(rem, opts.config.sectionAMcq + opts.config.sectionBNumerical - combined.length));
-      }
-      selected = selected.concat(combined);
+      const m = pick(mcq, opts.config.sectionAMcq, profile);
+      const nq = pick(num, opts.config.sectionBNumerical, profile);
+      counts[subj] = { MCQ: m.length, NUMERICAL: nq.length };
+      selected.push(...m, ...nq);
     }
     const ordered = [];
     for (const subj of opts.config.subjects) {
@@ -106,7 +119,17 @@
       ordered.push(...sq.filter(q=>q.type==='MCQ').map(q=>q.id));
       ordered.push(...sq.filter(q=>q.type==='NUMERICAL').map(q=>q.id));
     }
-    const paper = { id: uid('paper'), createdAt: new Date().toISOString(), mode: opts.mode, config: opts.config, selectedChapters: opts.chapters.slice(), questionIds: ordered };
+    const config = Object.assign({}, opts.config, {
+      requestedQuestionsPerSubject: opts.config.questionsPerSubject,
+      requestedMaxMarks: opts.config.maxMarks,
+      actualCounts: counts,
+      shortened,
+      questionsPerSubject: Math.max(0, ...Object.values(counts).map(c => c.MCQ + c.NUMERICAL)),
+      sectionAMcq: Object.values(counts).reduce((a,c) => a + c.MCQ, 0),
+      sectionBNumerical: Object.values(counts).reduce((a,c) => a + c.NUMERICAL, 0),
+      maxMarks: ordered.length * opts.config.marksCorrect
+    });
+    const paper = { id: uid('paper'), createdAt: new Date().toISOString(), mode: opts.mode, config, selectedChapters: opts.chapters.slice(), questionIds: ordered };
     savePaper(paper);
     return paper;
   }
@@ -241,7 +264,8 @@
     return local>=0 ? local+1 : globalIndex+1;
   }
   function badge(q) {
-    return '<span class="badge '+q.difficulty.toLowerCase()+'">'+esc(q.difficulty)+'</span> <span class="badge '+(q.origin==='PYQ'?'pyq':q.origin==='Pattern-based'?'pattern':'ai')+'">'+esc(q.origin)+'</span>';
+    const source = [q.sourceInstitution, q.examYear, q.sourceQuestionNumber ? 'Q'+q.sourceQuestionNumber : ''].filter(Boolean).join(' · ');
+    return '<span class="badge '+q.difficulty.toLowerCase()+'">'+esc(q.difficulty)+'</span> <span class="badge '+(q.origin==='PYQ'?'pyq':'pattern')+'">'+esc(q.origin)+'</span>'+(source?' <span class="muted" style="font-size:12px">'+esc(source)+'</span>':'');
   }
   function layout(shellClass, inner) {
     return '<div class="'+(shellClass||'app-shell')+'">'+inner+'</div>';
@@ -267,7 +291,7 @@
     const weak = Object.values(p.chapterStats).filter(c=>c.attempted>=2).map(c=>({...c,acc:c.correct/c.attempted*100})).sort((a,b)=>a.acc-b.acc).slice(0,6);
     app.innerHTML = layout('app-shell', topbar('home') +
       '<div class="page"><h1 class="page-title">Preparation Dashboard</h1><p class="page-sub">Target: 90%+ accuracy / 99+ percentile in JEE Main 2027 (January). Progress is based on your mock-test performance.</p>'+
-      '<div class="notice"><strong>Question bank note:</strong> Demo bank has '+QS.length+' curated pattern-based JEE-style questions across Physics/Chemistry/Mathematics. They are not official NTA PYQs unless explicitly labeled PYQ with verified year/shift. Verify against official NTA papers/syllabus before real exam use.</div>'+
+      '<div class="notice '+(QS.length?'':'warn')+'"><strong>Authenticated question bank:</strong> '+(QS.length ? QS.length+' verified questions are loaded from traceable source documents.' : 'No authenticated questions are loaded. Tests are unavailable until verified question papers are added.')+(REJECTED_QUESTION_COUNT ? ' '+REJECTED_QUESTION_COUNT+' unverified items were blocked.' : '')+'</div>'+
       '<div class="grid grid-4" style="margin-bottom:20">'+
         card('Tests Taken', p.testsAttempted, 'Completed attempts', '')+
         card('Overall Accuracy', p.testsAttempted ? p.overallAccuracy.toFixed(1)+'%' : '—', 'On attempted questions', p.overallAccuracy>=90?'good':p.overallAccuracy>=60?'warn':'')+
@@ -311,7 +335,7 @@
     const needChapters = needsChapters(cfg.mode);
     const canStart = eff.length>0 && (!needChapters||cfg.chapters.length>0) && poolCount>0;
     const noChaptersNote = needChapters ? '' : '<div class="notice" style="margin-top:12px"><strong>All chapters included:</strong> '+(cfg.mode==='full-mock'?'Physics, Chemistry and Mathematics':esc(eff[0]||''))+' will be covered automatically. You do not need to choose a chapter.</div>';
-    const availabilityNote = canStart ? '' : needChapters && cfg.chapters.length===0 ? '<div class="notice warn">Select at least one chapter to continue.</div>' : '<div class="notice warn">No questions are available for this selection in the demo bank. Try another subject or mode.</div>';
+    const availabilityNote = canStart ? '' : needChapters && cfg.chapters.length===0 ? '<div class="notice warn">Select at least one chapter to continue.</div>' : '<div class="notice warn">Insufficient authenticated questions are available for this selection. Try another subject/mode, or add verified source papers. The bank will never be filled with AI-generated questions.</div>';
     app.innerHTML = layout('app-shell', topbar('configure')+
       '<div class="page"><h1 class="page-title">Configure Test</h1><p class="page-sub">'+esc(configureSubtitle(cfg.mode))+'</p>'+
       '<div class="grid grid-2"><div class="card"><div class="section-title"><span class="bar"></span>Test Mode</div>'+
@@ -328,9 +352,10 @@
       '<tr><td class="muted">Duration</td><td>'+cfgObj.durationMinutes+' minutes</td></tr>'+
       '<tr><td class="muted">Marking</td><td>+'+cfgObj.marksCorrect+' correct, '+cfgObj.marksIncorrect+' incorrect, 0 unattempted</td></tr>'+
       '<tr><td class="muted">Max marks</td><td>'+cfgObj.maxMarks+'</td></tr>'+
-      '<tr><td class="muted">Available in pool</td><td>'+poolCount+' matching questions</td></tr></tbody></table>'+
+      '<tr><td class="muted">Verified questions in pool</td><td>'+poolCount+' matching questions</td></tr></tbody></table>'+
       '<div class="notice warn" style="margin-top:16"><strong>Configurable & provisional:</strong> '+esc(cfgObj.patternNote)+'</div>'+
-      '<div class="notice"><strong>Adaptive engine:</strong> If you have prior attempts, the generator prioritizes weak/wrong topics (~50%), medium (~30%), and strong/revision (~20%). No question is falsely labeled as an official PYQ.</div>'+
+      '<div class="notice"><strong>Authenticity rule:</strong> Only traceable questions with original statement/options, source institution, document title, year, chapter/topic, question number, URL/reference and verified answer are used. If fewer are available, the test is shortened.</div>'+
+      '<div class="notice"><strong>Adaptive engine:</strong> If you have prior attempts, the generator prioritizes weak/wrong topics (~50%), medium (~30%), and strong/revision (~20%) from the verified bank only.</div>'+
       availabilityNote+
       '<button class="btn btn-primary" id="startTest" style="width:100%;justify-content:center;margin-top:8px" '+(canStart?'':'disabled')+'>Start Test</button>'+
       '<div class="muted" style="margin-top:10px;text-align:center">Timer starts when the exam screen loads. Progress auto-saves.</div></div></div></div>');

@@ -1,6 +1,6 @@
 # JEE Main 2027 Adaptive Mock Test Platform
 
-Browser-based JEE-style exam platform with:
+Browser-based JEE Main exam platform with:
 
 - Dashboard, test configuration, realistic exam UI, result analysis, history.
 - Subject/mode/chapter selection, configurable JEE pattern.
@@ -29,6 +29,10 @@ This is a static site, so GitHub Pages can host it directly:
 
 Each student's attempts and progress are stored in their own browser using `localStorage`. Sharing the link lets each person start the app and keep their own record on that device/browser. Records do not sync across devices or browsers; a backend with login would be needed for that.
 
-## Question bank note
+## Question authenticity policy
 
-`questions.js` contains a curated demo bank of pattern-based JEE-style questions across Physics, Chemistry and Mathematics. They are not official NTA PYQs unless explicitly labeled `PYQ` with verified year/shift. Verify all questions, answers and the 2027 exam pattern against official NTA material before high-stakes preparation. For production, move the bank/evaluation server-side and use authenticated persistent storage.
+`questions.js` is the verified question bank. Every active question must include the original statement, original options where applicable, source institution, source document title, examination/publication year, chapter, topic, original question number, source URL/reference, verified answer status and a solution.
+
+The app rejects any question that does not satisfy those fields. Only official NTA papers/answer keys or identifiable material from established JEE institutes are permitted. AI-generated questions, invented PYQ labels, invented years/shifts and unverified internet questions are blocked.
+
+If a selection has too few verified questions, the test is shortened and never filled with generated content. For production, move the bank/evaluation server-side and use authenticated persistent storage.
