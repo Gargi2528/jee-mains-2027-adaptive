@@ -811,7 +811,7 @@
       '<div class="notice '+(q.verification_status==='VERIFIED_AND_READY'?'':'warn')+'"><strong>Status:</strong> '+esc(q.verification_status)+' · Official answer (final key): <strong>'+esc(q.official_answer||q.correctAnswer||'—')+'</strong> · <span style="word-break:break-word">'+esc(q.source_reference||q.sourceUrlOrReference||'')+'</span></div>'+
       '<div class="notice warn"><strong>Deterministic assist (not official NTA certification):</strong> OCR/answer-key matching can help compare the original image and official key. No LLM used; no missing content invented. If image/math/answer is unclear or conflicting, use <strong>Send for Expert Review</strong>.</div>'+
       '<div class="grid grid-2" style="align-items:start">'+
-        '<div class="card"><div class="section-title"><span class="bar"></span>Left: Original Source</div><div class="q-figure" style="margin-top:0"><img id="verifyImg" src="'+esc(q.question_image_url||q.diagram_image_url||'')+'" alt="Original question" style="max-height:70vh;object-fit:contain;cursor:zoom-in"><figcaption class="muted" style="margin-top:8px">Original cropped question image. Click to open full size. Page '+esc(q.original_page_number||'—')+'.</figcaption></div><div style="display:flex;gap:8;flex-wrap:wrap"><a class="btn btn-secondary btn-sm" href="'+esc(q.question_image_url||q.diagram_image_url||'')+'" target="_blank" rel="noopener">Full-size image</a><a class="btn btn-secondary btn-sm" href="'+esc(q.original_pdf_url)+'" target="_blank" rel="noopener">Open original PDF</a></div><div class="notice" style="margin-top:14px"><strong>Original PDF reference:</strong><div style="font-size:12px;word-break:break-word">'+esc(q.original_pdf_url)+'</div><div class="muted" style="margin-top:6px">Question no: '+esc(q.original_question_number)+' · Page: '+esc(q.original_page_number||'—')+'</div></div></div>'+
+        '<div class="card"><div class="section-title"><span class="bar"></span>Left: Original Source</div><div class="q-figure" style="margin-top:0"><img id="verifyImg" src="'+esc(q.question_image_url||q.diagram_image_url||'')+'" alt="Original question" style="max-height:70vh;object-fit:contain;cursor:zoom-in"><figcaption class="muted" style="margin-top:8px">Original cropped question image. Click to open full size. Page '+esc(q.original_page_number||'—')+'.</figcaption></div><div style="display:flex;gap:8;flex-wrap:wrap"><a class="btn btn-secondary btn-sm" href="'+esc(q.question_image_url||q.diagram_image_url||'')+'" target="_blank" rel="noopener">Full-size image</a><a class="btn btn-secondary btn-sm" href="'+esc(q.original_pdf_url)+'" target="_blank" rel="noopener">Open original PDF</a></div><div class="notice" style="margin-top:14px"><strong>Original PDF reference:</strong><div style="font-size:12px;word-break:break-word">'+esc(q.original_pdf_url)+'</div><div class="muted" style="margin-top:6px">Question no: '+esc(q.original_question_number)+' · Page: '+esc(q.original_page_number||'—')+'</div></div><div style="margin-top:14px"><div class="section-title" style="margin-top:0"><span class="bar"></span>Original PDF Page (PDF.js)</div><canvas id="pdfCanvas" style="width:100%;border:1px solid #dbe3ea;border-radius:8px;background:#fff"></canvas><div class="muted" id="pdfStatus" style="margin-top:6px">Loading PDF page…</div></div></div>'+
         '<div class="card"><div class="section-title"><span class="bar"></span>Right: Admin Transcription / Review</div>'+
           (ai?(
             '<div class="notice" style="background:#f7f9fc"><strong>Deterministic extraction/verification assist (no LLM)</strong> <span class="pill '+(ai.status==='AI_VERIFIED'?'ok':ai.status==='AI_VERIFIED_NEEDS_SPOT_CHECK'?'warn':'bad')+'">'+esc(ai.status)+'</span>'+
@@ -844,6 +844,23 @@
       '<div class="card" style="margin-top:20"><h3>Verification History</h3>'+(hist.length?'<table><thead><tr><th>Time</th><th>Action</th><th>Admin</th><th>Details</th></tr></thead><tbody>'+hist.map(h=>'<tr><td>'+esc(new Date(h.at).toLocaleString())+'</td><td>'+esc(h.action)+'</td><td>'+esc(h.admin||'—')+'</td><td>'+esc(h.details||'')+(h.rejectionReason?'<div class="muted">Reason: '+esc(h.rejectionReason)+'</div>':'')+'</td></tr>').join('')+'</tbody></table>':'<div class="muted">No verification actions yet for this question.</div>')+'</div>'+
       '</div>');
     document.getElementById('verifyImg').addEventListener('click',e=>window.open(e.target.src,'_blank'));
+    (async function renderPdfPage(){
+      const status=document.getElementById('pdfStatus'); const canvas=document.getElementById('pdfCanvas');
+      try {
+        if (!window['pdfjsLib']) { status.textContent='PDF.js not loaded; use Open original PDF link.'; return; }
+        window['pdfjsLib'].GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+        const loadingTask = window['pdfjsLib'].getDocument(q.original_pdf_url);
+        const pdf = await loadingTask.promise;
+        const page = await pdf.getPage(Number(q.original_page_number||1));
+        const viewport = page.getViewport({scale:1.2});
+        const ctx = canvas.getContext('2d');
+        canvas.width = viewport.width; canvas.height = viewport.height;
+        await page.render({canvasContext:ctx, viewport}).promise;
+        status.textContent = 'Rendered original PDF page '+(q.original_page_number||1)+' via PDF.js.';
+      } catch (e) {
+        status.textContent = 'Could not render PDF page in-browser (CORS/network). Use Open original PDF link. ' + (e && e.message ? e.message : '');
+      }
+    })();
     function gid(id){ return document.getElementById(id); }
     function collectChecklist(){ return {statementMatch:gid('cStatement').checked,mathCorrect:gid('cMath').checked,unitsCorrect:gid('cUnits').checked,optionsMatch:gid('cOptions').checked,diagramPreserved:gid('cDiagram').checked,answerKeyCorrect:gid('cAnswer').checked,chapterTopicCorrect:gid('cChapter').checked}; }
     function collectPayload(){
