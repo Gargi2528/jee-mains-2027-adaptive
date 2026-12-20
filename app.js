@@ -4,12 +4,17 @@
   const ALL_QUESTIONS = window.JEE_QUESTIONS || [];
   const KNOWN_SOURCE_INSTITUTIONS = new Set(['NTA','Allen Career Institute','Aakash Institute','FIITJEE','Resonance','Narayana']);
   const REQUIRED_SOURCE_FIELDS = ['statement','sourceInstitution','sourceDocumentTitle','examYear','chapter','topic','sourceQuestionNumber','sourceUrlOrReference','verifiedAnswerStatus','solution'];
+  function hasQuestionContent(q) {
+    return !!((q.statement && String(q.statement).trim()) || q.question_image_url || q.diagram_image_url || q.question_text || q.latex_content);
+  }
   function isAuthenticatedQuestion(q) {
     if (!q || typeof q !== 'object') return false;
-    if (REQUIRED_SOURCE_FIELDS.some(f => !q[f] || String(q[f]).trim() === '')) return false;
+    if (REQUIRED_SOURCE_FIELDS.some(f => f === 'statement' ? false : (!q[f] || String(q[f]).trim() === ''))) return false;
+    if (!hasQuestionContent(q)) return false;
     if (!KNOWN_SOURCE_INSTITUTIONS.has(q.sourceInstitution) && q.sourceInstitutionVerified !== true) return false;
     if (q.origin !== 'PYQ' && q.origin !== 'Institute') return false;
     if (q.verifiedAnswerStatus !== 'verified') return false;
+    if (q.verification_status && q.verification_status !== 'VERIFIED_AND_READY') return false;
     if (!q.correctAnswer || String(q.correctAnswer).trim() === '') return false;
     if (q.type === 'MCQ' && (!Array.isArray(q.options) || q.options.length < 2)) return false;
     return true;
@@ -361,7 +366,16 @@
   }
   function badge(q) {
     const source = [q.sourceInstitution, q.examYear, q.sourceQuestionNumber ? 'Q'+q.sourceQuestionNumber : ''].filter(Boolean).join(' · ');
-    return '<span class="badge '+String(q.difficulty || 'medium').toLowerCase()+'">'+esc(q.difficulty || 'Medium')+'</span> <span class="badge '+(q.origin==='Institute'?'pattern':'pyq')+'">'+esc(q.origin || 'PYQ')+'</span>'+(source?' <span class="muted" style="font-size:12px">'+esc(source)+'</span>':'');
+    const vs = q.verification_status || (q.verifiedAnswerStatus==='verified' ? 'VERIFIED_AND_READY' : 'PENDING_MANUAL_REVIEW');
+    return '<span class="badge '+String(q.difficulty || 'medium').toLowerCase()+'">'+esc(q.difficulty || 'Medium')+'</span> <span class="badge '+(q.origin==='Institute'?'pattern':'pyq')+'">'+esc(q.origin || 'PYQ')+'</span>'+(vs!=='VERIFIED_AND_READY'?'<span class="badge" style="background:#fff3cd;color:#8a5a00">Pending review</span>':'')+(source?' <span class="muted" style="font-size:12px">'+esc(source)+'</span>':'');
+  }
+  function renderQuestionContent(q) {
+    const img = q.question_image_url || q.diagram_image_url || '';
+    const text = (q.question_text || q.statement || '').trim();
+    const latex = q.latex_content ? '<div class="q-latex">'+esc(q.latex_content)+'</div>' : '';
+    const image = img ? '<figure class="q-figure"><img src="'+esc(img)+'" alt="Original question '+esc(q.original_question_number||q.sourceQuestionNumber||'')+'" loading="lazy" onclick="window.open(this.src,\'_blank\')" style="cursor:zoom-in"><figcaption class="muted" style="margin-top:8px">Original NTA question image (click to zoom). '+(q.original_page_number?('Page '+esc(q.original_page_number)+'. '):'')+'<a href="'+esc(q.original_pdf_url||'https://cdnbbsr.s3waas.gov.in/s3f8e59f4b2fe7c5705bf878bbd494ccdf/uploads/2026/04/202604092096865379.pdf')+'" target="_blank" rel="noopener">Original PDF</a></figcaption></figure>' : '';
+    const showText = text && !/^\[Original NTA question image preserved\]/.test(text);
+    return (showText?'<div class="q-text">'+esc(text)+'</div>':'') + latex + image;
   }
   function solutionHtml(q) {
     const s = q.solution;
@@ -396,7 +410,7 @@
     const weak = Object.values(p.chapterStats).filter(c=>c.attempted>=2).map(c=>({...c,acc:c.correct/c.attempted*100})).sort((a,b)=>a.acc-b.acc).slice(0,6);
     app.innerHTML = layout('app-shell', topbar('home') +
       '<div class="page"><h1 class="page-title">Preparation Dashboard</h1><p class="page-sub">Target: 90%+ accuracy / 99+ percentile in JEE Main 2027 (January). Progress is based on your mock-test performance.</p>'+
-      '<div class="notice '+(QS.length?'':'warn')+'"><strong>Authenticated question bank:</strong> '+(QS.length ? QS.length+' verified questions are loaded from traceable source documents.' : 'No authenticated questions are loaded. Tests are unavailable until verified question papers are added.')+(REJECTED_QUESTION_COUNT ? ' '+REJECTED_QUESTION_COUNT+' unverified items were blocked.' : '')+'</div>'+
+      '<div class="notice '+(QS.length?'':'warn')+'"><strong>Authenticated question bank:</strong> '+(QS.length ? QS.length+' verified questions are loaded from traceable source documents.' : 'No authenticated questions are loaded. Tests are unavailable until verified question papers are added.')+(REJECTED_QUESTION_COUNT ? ' '+REJECTED_QUESTION_COUNT+' items are pending manual review/blocked and are not used for scoring.' : '')+'</div>'+
       '<div class="grid grid-4" style="margin-bottom:20">'+
         card('Tests Taken', p.testsAttempted, 'Completed attempts', '')+
         card('Overall Accuracy', p.testsAttempted ? p.overallAccuracy.toFixed(1)+'%' : '—', 'On attempted questions', p.overallAccuracy>=90?'good':p.overallAccuracy>=60?'warn':'')+
@@ -607,7 +621,7 @@
         let ans=0; for(const i of idxs){const stt=a.responses[paper.questionIds[i]]?.status; if(stt==='answered'||stt==='answered_marked')ans++;}
         return '<button class="subject-tab '+(currentSub===s?'active':'')+'" data-subject-tab="'+s+'">'+s+'<span class="sub-score">'+ans+'/'+idxs.length+'</span></button>';
       }).join('')+'</div>'+
-      '<div class="q-panel">'+(q?'<div class="q-header"><div><div class="q-num">'+esc(currentSub)+' Question '+localNo+' <span style="color:#6a7a88;font-weight:500">of '+localTotal+'</span></div><div style="font-size:12px;color:#6a7a88;margin-top:4">'+esc(q.chapter)+' • '+esc(q.topic)+'</div></div><div class="q-meta">'+badge(q)+'<span class="badge" style="background:#eef2f5;color:#4a5a68">'+(q.type==='MCQ'?'Section A (MCQ)':'Section B (Numerical)')+'</span><span style="font-size:12px;color:#5a6875">+'+paper.config.marksCorrect+' / '+paper.config.marksIncorrect+'</span></div></div><div class="q-text">'+esc(q.statement)+'</div>'+optionsHtml+'<div class="exam-actions"><button class="btn btn-secondary" id="markNext">Mark for Review & Next</button><button class="btn btn-secondary" id="clearResp">Clear Response</button><div class="spacer"></div><button class="btn btn-secondary" id="prevQ" '+(a.currentIndex===0?'disabled':'')+'>Previous</button><button class="btn btn-primary" id="saveNext">Save & Next</button></div>':'<div class="empty">Question not found.</div>')+'</div></div>'+
+      '<div class="q-panel">'+(q?'<div class="q-header"><div><div class="q-num">'+esc(currentSub)+' Question '+localNo+' <span style="color:#6a7a88;font-weight:500">of '+localTotal+'</span></div><div style="font-size:12px;color:#6a7a88;margin-top:4">'+esc(q.chapter)+' • '+esc(q.topic)+'</div></div><div class="q-meta">'+badge(q)+'<span class="badge" style="background:#eef2f5;color:#4a5a68">'+(q.type==='MCQ'?'Section A (MCQ)':'Section B (Numerical)')+'</span><span style="font-size:12px;color:#5a6875">+'+paper.config.marksCorrect+' / '+paper.config.marksIncorrect+'</span></div></div>'+renderQuestionContent(q)+optionsHtml+'<div class="exam-actions"><button class="btn btn-secondary" id="markNext">Mark for Review & Next</button><button class="btn btn-secondary" id="clearResp">Clear Response</button><div class="spacer"></div><button class="btn btn-secondary" id="prevQ" '+(a.currentIndex===0?'disabled':'')+'>Previous</button><button class="btn btn-primary" id="saveNext">Save & Next</button></div>':'<div class="empty">Question not found.</div>')+'</div></div>'+
       '<aside class="exam-side"><div class="palette-head"><h3>Question Palette</h3><div class="muted">Click a number to jump</div></div><div class="palette-legend"><div class="leg"><span class="leg-box nv"></span> Not Visited ('+counts.nv+')</div><div class="leg"><span class="leg-box na"></span> Not Answered ('+counts.na+')</div><div class="leg"><span class="leg-box a"></span> Answered ('+counts.a+')</div><div class="leg"><span class="leg-box m"></span> Marked ('+counts.m+')</div><div class="leg" style="grid-column:span 2"><span class="leg-box am"></span> Answered & Marked ('+counts.am+')</div></div>'+
       paper.config.subjects.map(s=>'<div class="palette-section"><h4>'+s+'</h4><div class="palette-grid">'+(subIdx[s]||[]).map((i,localI)=>{
         const id=paper.questionIds[i]; const stt=a.responses[id]?.status||'not_visited';
@@ -650,7 +664,7 @@
         const q=QMAP.get(res.questionId) || { subject:res.subject||'Unknown', chapter:res.chapter||'Unknown', topic:res.topic||'Unknown', difficulty:res.difficulty||'Medium', type:res.type||'MCQ', origin:res.origin||'PYQ', statement:'This question is no longer in the active verified bank; stored result metadata is shown.', options:[], correctAnswer:res.correct??'', solution:'Verified answer stored with the original attempt.' };
         const qNo=displayQuestionNo(paper,r.questionResults.indexOf(res),subIdx);
         return '<div class="result-q '+res.status+'"><div class="rq-head"><div><span style="font-weight:700;margin-right:8">Q'+qNo+'.</span><span class="muted">'+esc(q.subject)+' • '+esc(q.chapter)+' • '+esc(q.topic)+'</span></div><div style="display:flex;gap:6;alignItems:center;flex-wrap:wrap">'+badge(q)+'<span class="pill '+(res.status==='correct'?'ok':res.status==='incorrect'?'bad':'neu')+'">'+(res.status==='correct'?'Correct (+'+res.marks+')':res.status==='incorrect'?'Incorrect ('+res.marks+')':'Unattempted (0)')+'</span></div></div>'+
-          '<div class="rq-statement">'+esc(q.statement)+'</div>'+
+          renderQuestionContent(q)+
           (q.options?'<div style="margin-bottom:10;font-size:13px">'+q.options.map(o=>{const cor=o.id===q.correctAnswer, sel=o.id===res.selected;return '<div style="padding:6px 8px;margin-bottom:4px;border-radius:6px;background:'+(cor?'#e9f7ee':sel?'#fdeaea':'#fafbfc')+';border:1px solid '+(cor?'#bfe2c9':sel?'#efcaca':'#eef1f4')+'"><strong>'+o.id+'.</strong> '+esc(o.text)+(cor?' <span style="margin-left:8px;color:#1a7a55;font-weight:700">(Correct)</span>':'')+(sel&&!cor?' <span style="margin-left:8px;color:#c0392b;font-weight:700">(Your answer)</span>':'')+(sel&&cor?' <span style="margin-left:8px;color:#1a7a55;font-weight:700">(Your answer)</span>':'')+'</div>';}).join('')+'</div>':'')+
           '<div class="rq-answers"><span><strong>Your answer:</strong> '+(res.selected??'<span class="muted">Not answered</span>')+'</span><span><strong>Correct answer:</strong> <span style="color:#1a7a55;font-weight:700">'+esc(q.correctAnswer)+'</span></span><span><strong>Time:</strong> '+res.timeSpentSec+'s</span>'+(res.status!=='correct'?'<span><strong>Mistake type:</strong> <span style="color:#a04a1a">'+esc(res.mistakeCategory)+'</span></span>':'')+'</div>'+
           solutionHtml(q)+'</div>';
