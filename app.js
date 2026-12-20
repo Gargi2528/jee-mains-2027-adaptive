@@ -422,6 +422,162 @@
   }
 
   function esc(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+  // --- Unique question tracking / deduplication (deterministic, no deletion) ---
+  function normalizeText(s) {
+    return String(s||'')
+      .replace(/\r/g,'\n')
+      .replace(/[“”]/g,'"').replace(/[‘’]/g,"'")
+      .replace(/\s+/g,' ')
+      .trim()
+      .toLowerCase();
+  }
+  function normalizeMath(s) {
+    return normalizeText(s)
+      .replace(/\\left|\\right/g,'')
+      .replace(/\s*([=+\-*/^_{}(),.:])\s*/g,'$1')
+      .replace(/\u2212/g,'-')
+      .replace(/\u00d7/g,'*')
+      .replace(/\u00f7/g,'/');
+  }
+  function optionSignature(q) {
+    if (!Array.isArray(q.options)) return q.type === 'NUMERICAL' ? 'NUMERICAL' : '';
+    return q.options.map(o => normalizeMath(o.id) + ':' + normalizeMath(o.text)).join('|');
+  }
+  function contentFingerprint(q) {
+    const parts = [
+      normalizeMath(q.question_text || q.statement || ''),
+      normalizeMath(q.latex_content || ''),
+      optionSignature(q),
+      normalizeMath(q.correctAnswer || q.official_answer || ''),
+      normalizeText(q.type || ''),
+    ];
+    return parts.join('||');
+  }
+  function hashString(str) {
+    // FNV-1a 32-bit deterministic hash, hex
+    let h = 2166136261;
+    for (let i=0;i<str.length;i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return 'fnv1a_' + (h >>> 0).toString(16).padStart(8,'0');
+  }
+  function aggressiveFingerprint(q) {
+    return normalizeMath(q.question_text || q.statement || '')
+      .replace(/[^a-z0-9=+*/^(){}\[\].,:-]/g,'')
+      + '||' + optionSignature(q).replace(/[^a-z0-9=+*/^(){}\[\].,:-]/g,'');
+  }
+  function tokenSet(s) {
+    return new Set(normalizeMath(s).split(/[^a-z0-9]+/).filter(t=>t.length>1));
+  }
+  function jaccard(a,b) {
+    const A=tokenSet(a), B=tokenSet(b);
+    if (!A.size && !B.size) return 1;
+    let inter=0; for (const x of A) if (B.has(x)) inter++;
+    const union = new Set([...A,...B]).size || 1;
+    return inter/union;
+  }
+  function classifyPair(a,b) {
+    if (a.id === b.id) return null;
+    const sameSourceKey = a.sourceInstitution===b.sourceInstitution && a.sourceDocumentTitle===b.sourceDocumentTitle && a.examYear===b.examYear && a.sourceQuestionNumber===b.sourceQuestionNumber;
+    const fpA = contentFingerprint(a), fpB = contentFingerprint(b);
+    const hashA = hashString(fpA), hashB = hashString(fpB);
+    const aggA = aggressiveFingerprint(a), aggB = aggressiveFingerprint(b);
+    const sim = jaccard(fpA, fpB);
+    if (sameSourceKey || (hashA === hashB && fpA.length > 10)) return {type:'EXACT_DUPLICATE', hashA, hashB, similarity:1};
+    if (aggA && aggA === aggB) return {type:'SAME_QUESTION_DIFFERENT_FORMAT', hashA, hashB, similarity:sim};
+    if (sim >= 0.92) return {type:'POTENTIALLY_SIMILAR', hashA, hashB, similarity:sim};
+    if (sim >= 0.80) return {type:'RELATED_QUESTION', hashA, hashB, similarity:sim};
+    return null;
+  }
+  function questionSourceKey(q) {
+    return [q.sourceInstitution||'', q.examYear||'', q.sourceDocumentTitle||''].join(' | ');
+  }
+  function buildDedupReport() {
+    const all = verificationQuestions().map(q => {
+      const fp = contentFingerprint(q);
+      return Object.assign({}, q, { _fingerprint: fp, _contentHash: hashString(fp) });
+    });
+    const byHash = new Map();
+    for (const q of all) {
+      const arr = byHash.get(q._contentHash) || []; arr.push(q); byHash.set(q._contentHash, arr);
+    }
+    const classifications = [];
+    const seenPairs = new Set();
+    for (let i=0;i<all.length;i++) {
+      for (let j=i+1;j<all.length;j++) {
+        const pairKey = all[i].id+'__'+all[j].id;
+        if (seenPairs.has(pairKey)) continue;
+        const c = classifyPair(all[i], all[j]);
+        if (c) { seenPairs.add(pairKey); classifications.push({a:all[i], b:all[j], classification:c.type, similarity:c.similarity, hashA:c.hashA, hashB:c.hashB}); }
+      }
+    }
+    const exactDupPairs = classifications.filter(c=>c.classification==='EXACT_DUPLICATE');
+    const formatDupPairs = classifications.filter(c=>c.classification==='SAME_QUESTION_DIFFERENT_FORMAT');
+    const similarPairs = classifications.filter(c=>c.classification==='POTENTIALLY_SIMILAR');
+    // canonical unique: keep first by id order; exact/format duplicates don't create new unique
+    const duplicateIds = new Set();
+    for (const p of exactDupPairs) duplicateIds.add(p.b.id);
+    for (const p of formatDupPairs) duplicateIds.add(p.b.id);
+    // similar are flagged only, not removed
+    const uniqueQuestions = all.filter(q => !duplicateIds.has(q.id));
+    const relatedIds = new Set(similarPairs.flatMap(p=>[p.a.id,p.b.id]));
+    const verifiedUnique = uniqueQuestions.filter(q => q.verification_status === 'VERIFIED_AND_READY');
+    const unverified = uniqueQuestions.filter(q => q.verification_status !== 'VERIFIED_AND_READY' && q.verification_status !== 'REJECTED');
+    const rejected = uniqueQuestions.filter(q => q.verification_status === 'REJECTED');
+    const savedUnique = uniqueQuestions.filter(q => q.verification_status !== 'REJECTED');
+
+    const sources = {};
+    for (const q of all) {
+      const key = questionSourceKey(q);
+      if (!sources[key]) sources[key] = { source:key, sourceInstitution:q.sourceInstitution, examYear:q.examYear, sourceDocumentTitle:q.sourceDocumentTitle, totalDocumentsDiscovered:1, totalDocumentsProcessed:1, totalQuestionsExtracted:0, totalUniqueQuestionsExtracted:0, exactDuplicateQuestions:0, potentiallySimilarQuestions:0, verifiedUniqueQuestions:0, unverifiedQuestions:0, rejectedQuestions:0, successfullySavedUniqueQuestions:0, newlyAddedUniqueQuestionsToExistingDb:0, questionIds:[] };
+      const s = sources[key];
+      s.totalQuestionsExtracted++;
+      s.questionIds.push(q.id);
+    }
+    for (const s of Object.values(sources)) {
+      const qs = all.filter(q => questionSourceKey(q)===s.source);
+      const qIds = new Set(qs.map(q=>q.id));
+      const srcExact = exactDupPairs.filter(p=>qIds.has(p.a.id)||qIds.has(p.b.id));
+      const srcFmt = formatDupPairs.filter(p=>qIds.has(p.a.id)||qIds.has(p.b.id));
+      const srcSim = similarPairs.filter(p=>qIds.has(p.a.id)||qIds.has(p.b.id));
+      const srcUnique = qs.filter(q=>!duplicateIds.has(q.id));
+      s.totalUniqueQuestionsExtracted = srcUnique.length;
+      s.exactDuplicateQuestions = qs.filter(q=>duplicateIds.has(q.id)).length;
+      s.potentiallySimilarQuestions = srcSim.length;
+      s.verifiedUniqueQuestions = srcUnique.filter(q=>q.verification_status==='VERIFIED_AND_READY').length;
+      s.unverifiedQuestions = srcUnique.filter(q=>q.verification_status!=='VERIFIED_AND_READY' && q.verification_status!=='REJECTED').length;
+      s.rejectedQuestions = srcUnique.filter(q=>q.verification_status==='REJECTED').length;
+      s.successfullySavedUniqueQuestions = srcUnique.filter(q=>q.verification_status!=='REJECTED').length;
+      // This app has a single cumulative DB; newly added = unique in this source (no prior sources loaded).
+      s.newlyAddedUniqueQuestionsToExistingDb = srcUnique.length;
+      s.totalDocumentsDiscovered = 2; // question paper + answer key for this source
+      s.totalDocumentsProcessed = 2;
+      s.cumulativeGlobalUniqueQuestionCount = uniqueQuestions.length;
+    }
+
+    function bySubject(qs) { const out={}; for (const q of qs) out[q.subject]=(out[q.subject]||0)+1; return out; }
+    function byChapter(qs) { const out={}; for (const q of qs){ const k=q.subject+'||'+q.chapter; out[k]={subject:q.subject,chapter:q.chapter,count:(out[k]?.count||0)+1}; } return Object.values(out).sort((a,b)=>a.subject.localeCompare(b.subject)||b.count-a.count); }
+
+    return {
+      totalQuestionsExtracted: all.length,
+      totalUniqueQuestionsExtracted: uniqueQuestions.length,
+      exactDuplicateQuestions: all.filter(q=>duplicateIds.has(q.id)).length,
+      sameQuestionDifferentFormat: formatDupPairs.length,
+      potentiallySimilarQuestionsPendingReview: similarPairs.length,
+      verifiedUniqueQuestions: verifiedUnique.length,
+      unverifiedQuestions: unverified.length,
+      rejectedQuestions: rejected.length,
+      successfullySavedUniqueQuestions: savedUnique.length,
+      newlyAddedUniqueQuestionsToExistingDb: uniqueQuestions.length,
+      cumulativeGlobalUniqueQuestionCount: uniqueQuestions.length,
+      subjectWiseUnique: bySubject(uniqueQuestions),
+      chapterWiseUnique: byChapter(uniqueQuestions),
+      verifiedSubjectWiseUnique: bySubject(verifiedUnique),
+      sources: Object.values(sources),
+      duplicatePairs: classifications.map(c=>({type:c.classification, similarity:+c.similarity.toFixed(3), a:{id:c.a.id, q:c.a.sourceQuestionNumber, subject:c.a.subject, hash:c.hashA}, b:{id:c.b.id, q:c.b.sourceQuestionNumber, subject:c.b.subject, hash:c.hashB}})),
+      uniqueQuestions: uniqueQuestions.map(q=>({id:q.id, sourceQuestionNumber:q.sourceQuestionNumber, subject:q.subject, chapter:q.chapter, verification_status:q.verification_status, contentHash:q._contentHash, canonicalId:q.id, sourceReferences:[q.sourceUrlOrReference, q.original_pdf_url].filter(Boolean)}))
+    };
+  }
+
   function fmtTime(ms) {
     const t = Math.max(0, Math.floor(ms/1000));
     return String(Math.floor(t/3600)).padStart(2,'0')+':'+String(Math.floor(t%3600/60)).padStart(2,'0')+':'+String(t%60).padStart(2,'0');
@@ -465,7 +621,7 @@
   }
   function topbar(active) {
     return '<header class="topbar"><div class="brand"><div class="logo">J</div><div><div>JEE Main 2027 Prep</div><div class="tag">Adaptive mock-test platform</div></div></div>'+
-      '<nav><a href="#/" class="'+(active==='home'?'active':'')+'">Dashboard</a><a href="#/configure" class="'+(active==='configure'?'active':'')+'">New Test</a><a href="#/history" class="'+(active==='history'?'active':'')+'">History</a><a href="#/verify" class="'+(active==='verify'?'active':'')+'">Question Verification</a></nav></header>';
+      '<nav><a href="#/" class="'+(active==='home'?'active':'')+'">Dashboard</a><a href="#/configure" class="'+(active==='configure'?'active':'')+'">New Test</a><a href="#/history" class="'+(active==='history'?'active':'')+'">History</a><a href="#/verify" class="'+(active==='verify'?'active':'')+'">Question Verification</a><a href="#/dedup" class="'+(active==='dedup'?'active':'')+'">Unique Questions</a></nav></header>';
   }
 
   const app = document.getElementById('app');
@@ -910,6 +1066,44 @@
     gid('rejectBtn').addEventListener('click',()=>saveReview('REJECTED','REJECT'));
   }
 
+  function renderDedup() {
+    stopExamTimer(); refreshBank();
+    const r = buildDedupReport();
+    const sourceRows = r.sources.map(s=>'<tr><td style="font-size:12px">'+esc(s.source)+'</td><td>'+s.totalDocumentsDiscovered+'</td><td>'+s.totalDocumentsProcessed+'</td><td>'+s.totalQuestionsExtracted+'</td><td style="font-weight:700">'+s.totalUniqueQuestionsExtracted+'</td><td>'+s.exactDuplicateQuestions+'</td><td>'+s.potentiallySimilarQuestions+'</td><td>'+s.verifiedUniqueQuestions+'</td><td>'+s.unverifiedQuestions+'</td><td>'+s.rejectedQuestions+'</td><td>'+s.successfullySavedUniqueQuestions+'</td><td>'+s.newlyAddedUniqueQuestionsToExistingDb+'</td><td>'+s.cumulativeGlobalUniqueQuestionCount+'</td></tr>').join('');
+    const chapterRows = r.chapterWiseUnique.map(c=>'<tr><td>'+esc(c.subject)+'</td><td>'+esc(c.chapter)+'</td><td>'+c.count+'</td></tr>').join('');
+    const pairRows = r.duplicatePairs.length ? r.duplicatePairs.slice(0,200).map(p=>'<tr><td>'+esc(p.type)+'</td><td>'+p.similarity+'</td><td>'+esc(p.a.id)+'</td><td>Q'+esc(p.a.q)+'</td><td>'+esc(p.a.subject)+'</td><td>'+esc(p.b.id)+'</td><td>Q'+esc(p.b.q)+'</td><td>'+esc(p.b.subject)+'</td></tr>').join('') : '<tr><td colspan="8" class="muted">No exact/format/similar duplicate pairs detected.</td></tr>';
+    app.innerHTML = layout('app-shell', topbar('dedup')+
+      '<div class="page"><h1 class="page-title">Unique Question Tracking & Deduplication</h1><p class="page-sub">Primary metric: authenticated, verified, unique questions available for student practice (not raw PDFs/questions extracted). Dedup is deterministic and non-destructive; source provenance is preserved.</p>'+
+      '<div class="notice"><strong>Classification rules:</strong> EXACT_DUPLICATE = same question copy; SAME_QUESTION_DIFFERENT_FORMAT = same question with formatting/OCR differences; POTENTIALLY_SIMILAR = flagged for review only (not auto-deleted); RELATED/unique different-condition questions remain in bank.</div>'+
+      '<div class="grid grid-4" style="margin-bottom:20">'+
+        card('Extracted Questions',r.totalQuestionsExtracted,'Raw extracted count','')+
+        card('Unique Questions',r.totalUniqueQuestionsExtracted,'Global deduped count','good')+
+        card('Verified Unique',r.verifiedUniqueQuestions,'Ready for practice/scoring','good')+
+        card('Cumulative Global Unique',r.cumulativeGlobalUniqueQuestionCount,'Across all sources','')+
+      '</div>'+
+      '<div class="grid grid-4" style="margin-bottom:20">'+
+        card('Exact Duplicates',r.exactDuplicateQuestions,'Not counted in unique total','warn')+
+        card('Format Duplicates',r.sameQuestionDifferentFormat,'Pairs flagged','warn')+
+        card('Similar Pending Review',r.potentiallySimilarQuestionsPendingReview,'Flagged, not auto-deleted','warn')+
+        card('Saved Unique',r.successfullySavedUniqueQuestions,'Rejected excluded','')+
+      '</div>'+
+      '<div class="card" style="margin-bottom:20"><h3>Source-wise Report</h3><div style="overflow:auto"><table><thead><tr><th>Source</th><th>Docs discovered</th><th>Docs processed</th><th>Extracted</th><th>Unique</th><th>Exact duplicates</th><th>Similar pending</th><th>Verified unique</th><th>Unverified</th><th>Rejected</th><th>Saved unique</th><th>Newly added unique</th><th>Cumulative global unique</th></tr></thead><tbody>'+sourceRows+'</tbody></table></div></div>'+
+      '<div class="grid grid-2" style="margin-bottom:20"><div class="card"><h3>Subject-wise Unique Questions</h3><table><thead><tr><th>Subject</th><th>Unique</th><th>Verified unique</th></tr></thead><tbody>'+['Physics','Chemistry','Mathematics'].map(s=>'<tr><td>'+s+'</td><td style="font-weight:700">'+(r.subjectWiseUnique[s]||0)+'</td><td>'+(r.verifiedSubjectWiseUnique[s]||0)+'</td></tr>').join('')+'<tr><td><strong>Total</strong></td><td style="font-weight:700">'+r.totalUniqueQuestionsExtracted+'</td><td style="font-weight:700">'+r.verifiedUniqueQuestions+'</td></tr></tbody></table></div>'+
+      '<div class="card"><h3>Chapter-wise Unique Counts</h3><div style="max-height:320px;overflow:auto"><table><thead><tr><th>Subject</th><th>Chapter</th><th>Unique</th></tr></thead><tbody>'+ (chapterRows||'<tr><td colspan="3" class="muted">No data</td></tr>') +'</tbody></table></div></div></div>'+
+      '<div class="card" style="margin-bottom:20"><h3>Duplicate / Similar Review (non-destructive)</h3><div style="overflow:auto"><table><thead><tr><th>Classification</th><th>Similarity</th><th>Question A</th><th>A Q#</th><th>A Subject</th><th>Question B</th><th>B Q#</th><th>B Subject</th></tr></thead><tbody>'+pairRows+'</tbody></table></div></div>'+
+      '<div class="card"><h3>Required Final Extraction Report (current source)</h3><table><tbody>'+
+      row('1. Total questions extracted', r.totalQuestionsExtracted)+
+      row('2. Total unique questions found', r.totalUniqueQuestionsExtracted)+
+      row('3. Exact duplicates', r.exactDuplicateQuestions)+
+      row('4. Similar questions pending review', r.potentiallySimilarQuestionsPendingReview)+
+      row('5. Verified unique questions', r.verifiedUniqueQuestions)+
+      row('6. Newly added unique questions to existing database', r.newlyAddedUniqueQuestionsToExistingDb)+
+      row('7. Cumulative global unique question count', r.cumulativeGlobalUniqueQuestionCount)+
+      '</tbody></table><div class="muted" style="margin-top:10px">Recalculate after every ingestion phase. Unverified/rejected questions are excluded from verified unique count; rejected excluded from saved unique count.</div></div>'+
+      '</div>');
+    function row(k,v){ return '<tr><td>'+esc(k)+'</td><td style="font-weight:700">'+esc(v)+'</td></tr>'; }
+  }
+
   function router() {
     const h = location.hash.replace(/^#\/?/,'');
     if (h.startsWith('exam/')) renderExam(h.split('/')[1]);
@@ -918,6 +1112,7 @@
     else if (h==='configure') renderConfigure();
     else if (h==='history') renderHistory();
     else if (h==='verify') renderVerify();
+    else if (h==='dedup') renderDedup();
     else renderDashboard();
   }
   window.addEventListener('hashchange', router);
