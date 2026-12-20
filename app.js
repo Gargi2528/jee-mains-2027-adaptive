@@ -444,11 +444,24 @@
     if (!Array.isArray(q.options)) return q.type === 'NUMERICAL' ? 'NUMERICAL' : '';
     return q.options.map(o => normalizeMath(o.id) + ':' + normalizeMath(o.text)).join('|');
   }
+  function isPlaceholderQuestion(q) {
+    const stmt = normalizeText(q.question_text || q.statement || '');
+    return !q.question_text && (
+      stmt.includes('original nta question preserved as image') ||
+      stmt.includes('original question image preserved') ||
+      stmt.startsWith('[original nta question image preserved]')
+    );
+  }
   function contentFingerprint(q) {
+    // For untranscribed image-only placeholders, never collapse across different source question numbers.
+    if (isPlaceholderQuestion(q)) {
+      return ['PLACEHOLDER_IMAGE', q.sourceInstitution||'', q.sourceDocumentTitle||'', q.examYear||'', q.sourceQuestionNumber||'', q.id||''].join('||');
+    }
+    const optSig = optionSignature(q);
     const parts = [
       normalizeMath(q.question_text || q.statement || ''),
       normalizeMath(q.latex_content || ''),
-      optionSignature(q),
+      optSig.includes('see original question image') ? '' : optSig,
       normalizeMath(q.correctAnswer || q.official_answer || ''),
       normalizeText(q.type || ''),
     ];
@@ -461,6 +474,9 @@
     return 'fnv1a_' + (h >>> 0).toString(16).padStart(8,'0');
   }
   function aggressiveFingerprint(q) {
+    if (isPlaceholderQuestion(q)) {
+      return 'PLACEHOLDER_IMAGE||' + [q.sourceInstitution||'',q.sourceDocumentTitle||'',q.examYear||'',q.sourceQuestionNumber||'',q.id||''].join('||');
+    }
     return normalizeMath(q.question_text || q.statement || '')
       .replace(/[^a-z0-9=+*/^(){}\[\].,:-]/g,'')
       + '||' + optionSignature(q).replace(/[^a-z0-9=+*/^(){}\[\].,:-]/g,'');
