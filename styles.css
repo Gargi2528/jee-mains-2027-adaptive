@@ -173,3 +173,7 @@ tr:hover td{background:#fafcfd}
 .q-figure{margin:14px 0;padding:10px;border:1px solid #e3e8ee;border-radius:10px;background:#fafbfc}
 .q-figure img{display:block;max-width:100%;height:auto;border-radius:6px;border:1px solid #edf0f3;background:#fff}
 .q-latex{margin:10px 0;padding:10px;background:#f7f9fb;border:1px solid #e6ebf0;border-radius:8px;overflow:auto}
+.field{display:block;margin-bottom:12px}
+.field > span{display:block;font-size:12px;font-weight:600;color:#445463;margin-bottom:6px}
+.field input,.field textarea,.field select{width:100%;padding:10px 12px;border:1px solid #ccd8e2;border-radius:8px;font:inherit;background:#fff}
+.checklist{border:1px solid #e6ebf0;border-radius:8px;padding:8px 12px;background:#fafcfd}
