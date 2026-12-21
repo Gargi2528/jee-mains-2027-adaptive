@@ -177,3 +177,13 @@ tr:hover td{background:#fafcfd}
 .field > span{display:block;font-size:12px;font-weight:600;color:#445463;margin-bottom:6px}
 .field input,.field textarea,.field select{width:100%;padding:10px 12px;border:1px solid #ccd8e2;border-radius:8px;font:inherit;background:#fff}
 .checklist{border:1px solid #e6ebf0;border-radius:8px;padding:8px 12px;background:#fafcfd}
+
+/* verification admin */
+.verify-check{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border:1px solid #e8ecef;border-radius:8px;background:#fbfcfd;font-size:13px;margin-bottom:8px}
+.verify-check input{margin-top:3px}
+.verify-check span{display:flex;flex-direction:column;gap:3px}
+.verify-check strong{font-size:13px;color:#203040}
+.verify-help{font-size:12px;color:#667782;line-height:1.45;font-weight:400}
+.btn-warn{background:#b86a00;color:#fff;border-color:#b86a00}
+.btn-warn:hover{background:#9c5900}
+.btn:disabled,.chip:disabled{opacity:.55;cursor:not-allowed}

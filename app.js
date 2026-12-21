@@ -637,7 +637,7 @@
   }
   function topbar(active) {
     return '<header class="topbar"><div class="brand"><div class="logo">J</div><div><div>JEE Main 2027 Prep</div><div class="tag">Adaptive mock-test platform</div></div></div>'+
-      '<nav><a href="#/" class="'+(active==='home'?'active':'')+'">Dashboard</a><a href="#/configure" class="'+(active==='configure'?'active':'')+'">New Test</a><a href="#/history" class="'+(active==='history'?'active':'')+'">History</a><a href="#/verify" class="'+(active==='verify'?'active':'')+'">Question Verification</a><a href="#/dedup" class="'+(active==='dedup'?'active':'')+'">Unique Questions</a></nav></header>';
+      '<nav><a href="#/" class="'+(active==='home'?'active':'')+'">Dashboard</a><a href="#/configure" class="'+(active==='configure'?'active':'')+'">New Test</a><a href="#/history" class="'+(active==='history'?'active':'')+'">History</a><a href="#/dedup" class="'+(active==='dedup'?'active':'')+'">Unique Questions</a></nav></header>';
   }
 
   const app = document.getElementById('app');
@@ -658,7 +658,7 @@
     const vs = verificationStats();
     app.innerHTML = layout('app-shell', topbar('home') +
       '<div class="page"><h1 class="page-title">Preparation Dashboard</h1><p class="page-sub">Target: 90%+ accuracy / 99+ percentile in JEE Main 2027 (January). Progress is based on your mock-test performance.</p>'+
-      '<div class="notice '+(QS.length?'':'warn')+'"><strong>Authenticated question bank:</strong> '+(QS.length ? QS.length+' verified questions are loaded from traceable source documents.' : 'No authenticated questions are loaded. Tests are unavailable until verified question papers are added.')+(pendingBankCount() ? ' '+pendingBankCount()+' item(s) pending/rejected and blocked from exams/scoring until verified.' : '')+' <a href="#/verify" style="font-weight:700;color:var(--brand)">Open Question Verification</a></div>'+
+      '<div class="notice '+(QS.length?'':'warn')+'"><strong>Authenticated question bank:</strong> '+(QS.length ? QS.length+' verified questions are loaded from traceable source documents.' : 'No authenticated questions are loaded. Tests are unavailable until verified question papers are added.')+(pendingBankCount() ? ' '+pendingBankCount()+' item(s) pending/rejected and blocked from exams/scoring until verified.' : '')+'</div>'+
       '<div class="grid grid-4" style="margin-bottom:20">'+
         card('Verified Questions', vs.verified, 'Eligible for exams', vs.verified===vs.total?'good':'warn')+
         card('Pending Review', vs.pending, 'Blocked from exams', vs.pending?'warn':'good')+
@@ -941,147 +941,6 @@
 +'</td><td style="font-weight:600">'+a.score.totalScore+'/'+a.score.maxMarks+'</td><td style="color:'+(a.score.accuracy>=75?'#1a7a55':'#b86a00')+';font-weight:600">'+a.score.accuracy.toFixed(1)+'%</td><td>'+Math.round(a.score.totalTimeSec/60)+' min</td><td><a class="btn btn-secondary btn-sm" href="#/result/'+a.id+'">Analysis</a></td></tr>';}).join('')+'</tbody></table>')+'</div></div>');
   }
 
-  const AI_REVIEWS = window.JEE_AI_REVIEWS || {};
-  function getAIReview(qid) { return AI_REVIEWS[qid] || null; }
-  const verifyState = { subject:'All', status:'Pending' };
-  function reviewChecklist(r) { return Object.assign({ statementMatch:false, mathCorrect:false, unitsCorrect:false, optionsMatch:false, diagramPreserved:false, answerKeyCorrect:false, chapterTopicCorrect:false }, (r && r.checklist) || {}); }
-  function checklistComplete(c) { return Object.values(c).every(Boolean); }
-  function checkItem(id,label,checked){ return '<label style="display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-bottom:1px solid #eef2f5"><input type="checkbox" id="'+id+'" '+(checked?'checked':'')+' style="margin-top:3px"><span>'+esc(label)+'</span></label>'; }
-  function renderVerify() {
-    stopExamTimer(); refreshBank();
-    const vs = verificationStats();
-    const all = verificationQuestions().filter(q=>q.sourceInstitution==='NTA' && q.examYear===2026 && String(q.sourceDocumentTitle||'').includes('02 Apr 2026 Shift 1'));
-    const list = all.filter(q=>(verifyState.subject==='All' || q.subject===verifyState.subject) && (verifyState.status==='All' || (verifyState.status==='Pending' && q.verification_status==='PENDING_MANUAL_REVIEW') || (verifyState.status==='Expert Review' && q.verification_status==='MANUAL_EXPERT_REVIEW') || (verifyState.status==='Verified' && q.verification_status==='VERIFIED_AND_READY') || (verifyState.status==='Rejected' && q.verification_status==='REJECTED'))).sort((a,b)=>a.sourceQuestionNumber-b.sourceQuestionNumber);
-    const rows = list.map(q=>{ const st=q.verification_status; const cls=st==='VERIFIED_AND_READY'?'ok':st==='REJECTED'?'bad':'warn'; const r=q.verification_review; const ai=getAIReview(q.id); return '<tr><td><code>'+esc(q.id)+'</code></td><td>Q'+esc(q.sourceQuestionNumber)+'</td><td>'+esc(q.subject)+'</td><td><img src="'+esc(q.question_image_url||q.diagram_image_url||'')+'" alt="Q'+esc(q.sourceQuestionNumber)+'" style="width:120px;height:72px;object-fit:cover;border:1px solid #dbe3ea;border-radius:6px;background:#fff"></td><td><span class="pill '+cls+'">'+esc(st)+'</span>'+(ai?'<div class="muted" style="margin-top:4px">AI: '+esc(ai.status)+'</div>':'')+(r?.verifiedBy?'<div class="muted" style="margin-top:4px">by '+esc(r.verifiedBy)+'</div>':'')+'</td><td style="font-size:12px">'+esc(q.official_answer||q.correctAnswer||'—')+'<div class="muted">'+esc((q.source_reference||q.sourceUrlOrReference||'').slice(0,55))+'…</div></td><td><a href="'+esc(q.original_pdf_url)+'" target="_blank" rel="noopener">PDF</a>'+(q.original_page_number?'<div class="muted">p.'+esc(q.original_page_number)+'</div>':'')+'</td><td><a class="btn btn-secondary btn-sm" href="#/verify/'+encodeURIComponent(q.id)+'">Open</a></td></tr>'; }).join('');
-    const done = vs.total>0 && vs.pending===0;
-    app.innerHTML = layout('app-shell', topbar('verify')+
-      '<div class="page"><h1 class="page-title">Question Verification</h1><p class="page-sub">Administrator review for original NTA question images. No question is auto-approved by OCR/AI. Only VERIFIED_AND_READY questions enter student exams.</p>'+
-      (done?'<div class="notice" style="background:#ecf8f1;border-color:#bfe2c9"><strong>All questions reviewed.</strong><div style="margin-top:8px">Total questions: '+vs.total+'<br>Verified questions: '+vs.verified+'<br>Pending questions: '+vs.pending+'<br>Expert review: '+vs.expertReview+'<br>Rejected questions: '+vs.rejected+'</div></div>':'')+
-      '<div class="grid grid-4" style="margin-bottom:20">'+card('Total Pending',vs.pending,'Awaiting admin review',vs.pending?'warn':'good')+card('Total Approved',vs.verified,'Eligible for exams',vs.verified?'good':'')+card('Expert Review',vs.expertReview,'Needs subject expert',vs.expertReview?'warn':'')+card('Total Remaining',vs.remaining,'Pending + expert review',vs.remaining?'warn':'good')+'</div>'+
-      '<div class="card" style="margin-bottom:16"><div style="display:flex;justify-content:space-between;gap:12;align-items:end;flex-wrap:wrap"><div><div class="section-title" style="margin-top:0"><span class="bar"></span>Subject Filter</div><div class="chips">'+['All','Physics','Chemistry','Mathematics'].map(s=>'<button class="chip '+(verifyState.subject===s?'active':'')+'" data-vsub="'+s+'">'+s+'</button>').join('')+'</div><div class="section-title"><span class="bar"></span>Status Filter</div><div class="chips">'+['Pending','Expert Review','Verified','Rejected','All'].map(s=>'<button class="chip '+(verifyState.status===s?'active green':'')+'" data-vstatus="'+s+'">'+s+'</button>').join('')+'</div></div><div class="muted">Showing '+list.length+' of '+all.length+' NTA Shift-1 questions. Existing verified questions are preserved.</div></div></div>'+
-      '<div class="card"><h3>Questions</h3><div style="overflow:auto"><table><thead><tr><th>Question ID</th><th>No.</th><th>Subject</th><th>Original question image</th><th>Verification status</th><th>Official answer key</th><th>Original PDF</th><th></th></tr></thead><tbody>'+rows+'</tbody></table></div></div></div>');
-    app.querySelectorAll('[data-vsub]').forEach(el=>el.addEventListener('click',()=>{ verifyState.subject=el.dataset.vsub; renderVerify(); }));
-    app.querySelectorAll('[data-vstatus]').forEach(el=>el.addEventListener('click',()=>{ verifyState.status=el.dataset.vstatus; renderVerify(); }));
-  }
-
-  function renderVerifyQuestion(qid) {
-    stopExamTimer(); refreshBank();
-    const base = baseQuestionById(qid) || ALL_QUESTIONS.find(x=>x.id===qid);
-    if (!base) { app.innerHTML=layout('app-shell',topbar('verify')+'<div class="page"><div class="empty">Question not found. <a href="#/verify">Back</a></div></div>'); return; }
-    const q = mergedQuestion(base);
-    const r = getReview(q.id) || {};
-    const ai = getAIReview(q.id);
-    const checklist = reviewChecklist(r);
-    const isNumerical = q.type === 'NUMERICAL';
-    if (isNumerical) { checklist.optionsMatch = true; checklist.diagramPreserved = checklist.diagramPreserved || !(q.diagram_image_url || q.question_image_url); }
-    const vs = verificationStats();
-    const opts = q.type==='MCQ' ? (Array.isArray(q.options)&&q.options.length?q.options:[{id:'A',text:''},{id:'B',text:''},{id:'C',text:''},{id:'D',text:''}]) : [];
-    const hist = (getVerificationState().history||[]).filter(h=>h.questionId===q.id).slice(0,8);
-    const baseLocked = base.verification_status === 'VERIFIED_AND_READY' && base.verifiedAnswerStatus === 'verified';
-    app.innerHTML = layout('app-shell', topbar('verify')+
-      '<div class="page"><div style="display:flex;justify-content:space-between;gap:12;align-items:flex-start;flex-wrap:wrap"><div><h1 class="page-title">Verify Question '+esc(q.sourceQuestionNumber)+'</h1><p class="page-sub">'+esc(q.id)+' • '+esc(q.subject)+' • '+esc(q.chapter)+' / '+esc(q.topic)+'</p></div><div style="display:flex;gap:8"><a class="btn btn-secondary" href="#/verify">Back to list</a><a class="btn btn-secondary" href="'+esc(q.original_pdf_url)+'" target="_blank" rel="noopener">Open original PDF</a></div></div>'+
-      '<div class="notice '+(q.verification_status==='VERIFIED_AND_READY'?'':'warn')+'"><strong>Status:</strong> '+esc(q.verification_status)+' · Official answer (final key): <strong>'+esc(q.official_answer||q.correctAnswer||'—')+'</strong> · <span style="word-break:break-word">'+esc(q.source_reference||q.sourceUrlOrReference||'')+'</span></div>'+
-      '<div class="notice warn"><strong>Deterministic assist (not official NTA certification):</strong> OCR/answer-key matching can help compare the original image and official key. No LLM used; no missing content invented. If image/math/answer is unclear or conflicting, use <strong>Send for Expert Review</strong>.</div>'+
-      '<div class="grid grid-2" style="align-items:start">'+
-        '<div class="card"><div class="section-title"><span class="bar"></span>Left: Original Source</div><div class="q-figure" style="margin-top:0"><img id="verifyImg" src="'+esc(q.question_image_url||q.diagram_image_url||'')+'" alt="Original question" style="max-height:70vh;object-fit:contain;cursor:zoom-in"><figcaption class="muted" style="margin-top:8px">Original cropped question image. Click to open full size. Page '+esc(q.original_page_number||'—')+'.</figcaption></div><div style="display:flex;gap:8;flex-wrap:wrap"><a class="btn btn-secondary btn-sm" href="'+esc(q.question_image_url||q.diagram_image_url||'')+'" target="_blank" rel="noopener">Full-size image</a><a class="btn btn-secondary btn-sm" href="'+esc(q.original_pdf_url)+'" target="_blank" rel="noopener">Open original PDF</a></div><div class="notice" style="margin-top:14px"><strong>Original PDF reference:</strong><div style="font-size:12px;word-break:break-word">'+esc(q.original_pdf_url)+'</div><div class="muted" style="margin-top:6px">Question no: '+esc(q.original_question_number)+' · Page: '+esc(q.original_page_number||'—')+'</div></div><div style="margin-top:14px"><div class="section-title" style="margin-top:0"><span class="bar"></span>Original PDF Page (PDF.js)</div><canvas id="pdfCanvas" style="width:100%;border:1px solid #dbe3ea;border-radius:8px;background:#fff"></canvas><div class="muted" id="pdfStatus" style="margin-top:6px">Loading PDF page…</div></div></div>'+
-        '<div class="card"><div class="section-title"><span class="bar"></span>Right: Admin Transcription / Review</div>'+
-          (ai?(
-            '<div class="notice" style="background:#f7f9fc"><strong>Deterministic extraction/verification assist (no LLM)</strong> <span class="pill '+(ai.status==='AI_VERIFIED'?'ok':ai.status==='AI_VERIFIED_NEEDS_SPOT_CHECK'?'warn':'bad')+'">'+esc(ai.status)+'</span>'+
-            '<div class="muted" style="margin-top:6px">Confidence: '+esc(ai.confidence||'unknown')+'. Not official NTA certification.</div>'+
-            '<div style="margin-top:10px"><strong>Official answer (NTA key):</strong> '+esc(ai.officialAnswer||q.official_answer||q.correctAnswer||'—')+'</div>'+
-            '<div><strong>Independently calculated answer:</strong> '+esc(ai.independentlyCalculatedAnswer||'Not available')+'</div>'+
-            '<div><strong>Answer comparison:</strong> '+esc(ai.answerComparison||'—')+'</div>'+
-            (ai.issues&&ai.issues.length?'<div style="margin-top:8px"><strong>Identified issues / uncertainty:</strong><ul style="margin:6px 0 0 18px">'+ai.issues.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul></div>':'')+
-            '<details style="margin-top:10px"><summary style="cursor:pointer;font-weight:600">AI-extracted question (side-by-side assist; verify against image)</summary><div style="margin-top:8px;white-space:pre-wrap;font-size:13px">'+esc(ai.extractedQuestion||'[No safe transcription available — use original image]')+'</div>'+(ai.extractedOptions&&ai.extractedOptions.length?'<div style="margin-top:8px"><strong>Extraction status:</strong> '+esc(ai.extractionStatus||'—')+' · <strong>Answer-key status:</strong> '+esc(ai.answerKeyStatus||'—')+'</div>'+(ai.rawOcrText?'<details style="margin-top:8px"><summary style="cursor:pointer">Raw OCR text (deterministic)</summary><pre style="white-space:pre-wrap;font-size:12px;margin-top:6px">'+esc(ai.rawOcrText)+'</pre></details>':'')+'<div style="margin-top:8px"><strong>Extracted options:</strong><ul style="margin:6px 0 0 18px">'+ai.extractedOptions.map(o=>'<li>'+esc((o.id?o.id+'. ':'')+(o.text||o))+'</li>').join('')+'</ul></div>':'')+(ai.extractedMath&&ai.extractedMath.length?'<div style="margin-top:8px"><strong>Math/values:</strong> '+esc(ai.extractedMath.join(' | '))+'</div>':'')+'<div style="margin-top:8px"><strong>Diagram notes:</strong> '+esc(ai.diagramNotes||'—')+'</div></details>'+
-            (ai.explanation?'<details style="margin-top:10px"><summary style="cursor:pointer;font-weight:600">Simple explanation ('+esc(ai.explanation.label||'AI-generated explanation')+')</summary><div style="margin-top:8px;font-size:13px;line-height:1.6"><div><strong>Correct answer:</strong> '+esc(ai.explanation.correctAnswer||'—')+'</div><div style="margin-top:6px"><strong>Step-by-step:</strong><ul style="margin:6px 0 0 18px">'+(ai.explanation.steps||[]).map(s=>'<li>'+esc(s)+'</li>').join('')+'</ul></div><div style="margin-top:6px"><strong>Concept/formula:</strong> '+esc(ai.explanation.concept||'—')+'</div><div style="margin-top:6px"><strong>Why other options are incorrect:</strong> '+esc(ai.explanation.whyOthersIncorrect||'—')+'</div><div style="margin-top:6px"><strong>Common mistakes:</strong> '+esc(ai.explanation.commonMistakes||'—')+'</div><div style="margin-top:6px"><strong>Shortest method:</strong> '+esc(ai.explanation.shortestMethod||'—')+'</div></div></details>':'')+
-            '<div style="display:flex;gap:8;flex-wrap:wrap;margin-top:10px"><button class="btn btn-secondary btn-sm" id="loadAiBtn">Load extracted draft into fields</button><button class="btn btn-secondary btn-sm" id="expertBtn" '+(baseLocked?'disabled':'')+'>Send for Expert Review</button></div>'+
-            '</div>'
-          ):'<div class="notice warn"><strong>No AI review record found.</strong> Use original image + official key and send for expert review if unsure.</div>')+
-          '<label class="field"><span>Administrator name (required for approve/reject)</span><input id="adminName" value="'+esc(getVerificationState().adminName||'')+'" placeholder="Your name"></label>'+
-          '<label class="field"><span>Question statement transcription</span><textarea id="vStatement" rows="6" style="width:100%">'+esc(q.question_text && q.question_text !== q.statement ? q.question_text : (q.statement||''))+'</textarea></label>'+
-          (q.type==='MCQ'?'<div class="field"><span>Answer options</span>'+opts.map(o=>'<div style="display:flex;gap:8;align-items:center;margin-bottom:8px"><label style="width:54px"><input type="radio" name="vCorrect" value="'+esc(o.id)+'" '+(String(q.correctAnswer)===String(o.id)?'checked':'')+'> '+esc(o.id)+'</label><input data-opt="'+esc(o.id)+'" value="'+esc(o.text||'')+'" placeholder="Option '+esc(o.id)+' text" style="flex:1"></div>').join('')+'<div class="muted">Selected correct option must match the official answer key.</div></div>':'<label class="field"><span>Correct numerical answer</span><input id="vCorrectNum" value="'+esc(q.correctAnswer||'')+'"></label>')+
-          '<label class="field"><span>Mathematical expressions (LaTeX)</span><textarea id="vLatex" rows="4" style="width:100%">'+esc(q.latex_content||'')+'</textarea></label>'+
-          '<label class="field"><span>Diagram/image reference (original preserved)</span><input id="vDiagram" value="'+esc(q.diagram_image_url||q.question_image_url||'')+'"></label>'+
-          '<div class="grid grid-2"><label class="field"><span>Chapter</span><input id="vChapter" value="'+esc(q.chapter||'')+'"></label><label class="field"><span>Topic</span><input id="vTopic" value="'+esc(q.topic||'')+'"></label></div>'+
-          '<label class="field"><span>Official answer (final key)</span><input id="vOfficial" value="'+esc(q.official_answer||q.correctAnswer||'')+'"></label>'+
-          '<label class="field"><span>Solution / verification note</span><textarea id="vSolution" rows="4" style="width:100%">'+esc(typeof q.solution==='string'?q.solution:JSON.stringify(q.solution||''))+'</textarea></label>'+
-          '<div class="section-title" style="margin-top:10px"><span class="bar"></span>Verification Checklist</div><div class="checklist">'+
-            checkItem('cStatement','Question statement matches original PDF.',checklist.statementMatch)+checkItem('cMath','All mathematical expressions are correct.',checklist.mathCorrect)+checkItem('cUnits','All numerical values and units are correct.',checklist.unitsCorrect)+checkItem('cOptions','All answer options match.',checklist.optionsMatch)+checkItem('cDiagram','Diagram and image are preserved correctly.',checklist.diagramPreserved)+checkItem('cAnswer','Official answer-key reference is correct.',checklist.answerKeyCorrect)+checkItem('cChapter','Chapter and topic classification is correct.',checklist.chapterTopicCorrect)+
-          '</div>'+
-          '<label class="field" style="margin-top:12px"><span>Rejection reason (required for Reject)</span><textarea id="vRejectReason" rows="3" style="width:100%" placeholder="Why is this question rejected?">'+esc(r.rejectionReason||'')+'</textarea></label>'+
-          '<div class="notice"><strong>Rules:</strong> No auto-approval. Original image/PDF/source references are preserved. Existing 52 verified questions are never overwritten by this workflow.'+(baseLocked?'<br><strong>This question is already in the base verified bank (locked).</strong>':'')+'</div>'+
-          '<div style="display:flex;gap:8;flex-wrap:wrap"><button class="btn btn-green" id="approveBtn" '+(baseLocked?'disabled':'')+'>Approve</button><button class="btn btn-primary" id="editApproveBtn" '+(baseLocked?'disabled':'')+'>Edit & Approve</button><button class="btn btn-danger" id="rejectBtn" '+(baseLocked?'disabled':'')+'>Reject</button></div>'+
-          '<div class="muted" style="margin-top:10px">Remaining pending: <span id="remainingCount">'+vs.remaining+'</span></div>'+
-        '</div></div>'+
-      '<div class="card" style="margin-top:20"><h3>Verification History</h3>'+(hist.length?'<table><thead><tr><th>Time</th><th>Action</th><th>Admin</th><th>Details</th></tr></thead><tbody>'+hist.map(h=>'<tr><td>'+esc(new Date(h.at).toLocaleString())+'</td><td>'+esc(h.action)+'</td><td>'+esc(h.admin||'—')+'</td><td>'+esc(h.details||'')+(h.rejectionReason?'<div class="muted">Reason: '+esc(h.rejectionReason)+'</div>':'')+'</td></tr>').join('')+'</tbody></table>':'<div class="muted">No verification actions yet for this question.</div>')+'</div>'+
-      '</div>');
-    document.getElementById('verifyImg').addEventListener('click',e=>window.open(e.target.src,'_blank'));
-    (async function renderPdfPage(){
-      const status=document.getElementById('pdfStatus'); const canvas=document.getElementById('pdfCanvas');
-      try {
-        if (!window['pdfjsLib']) { status.textContent='PDF.js not loaded; use Open original PDF link.'; return; }
-        window['pdfjsLib'].GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-        const loadingTask = window['pdfjsLib'].getDocument(q.original_pdf_url);
-        const pdf = await loadingTask.promise;
-        const page = await pdf.getPage(Number(q.original_page_number||1));
-        const viewport = page.getViewport({scale:1.2});
-        const ctx = canvas.getContext('2d');
-        canvas.width = viewport.width; canvas.height = viewport.height;
-        await page.render({canvasContext:ctx, viewport}).promise;
-        status.textContent = 'Rendered original PDF page '+(q.original_page_number||1)+' via PDF.js.';
-      } catch (e) {
-        status.textContent = 'Could not render PDF page in-browser (CORS/network). Use Open original PDF link. ' + (e && e.message ? e.message : '');
-      }
-    })();
-    function gid(id){ return document.getElementById(id); }
-    function collectChecklist(){ return {statementMatch:gid('cStatement').checked,mathCorrect:gid('cMath').checked,unitsCorrect:gid('cUnits').checked,optionsMatch:gid('cOptions').checked,diagramPreserved:gid('cDiagram').checked,answerKeyCorrect:gid('cAnswer').checked,chapterTopicCorrect:gid('cChapter').checked}; }
-    function collectPayload(){
-      const admin = gid('adminName').value.trim();
-      const correct = q.type==='MCQ' ? (app.querySelector('input[name="vCorrect"]:checked')?.value || '') : gid('vCorrectNum').value.trim();
-      const options = q.type==='MCQ' ? opts.map(o=>({id:o.id, text:(app.querySelector('[data-opt="'+o.id+'"]')?.value||'').trim()})) : undefined;
-      return { admin, overrides:{ question_text:gid('vStatement').value.trim(), statement:gid('vStatement').value.trim()||q.statement, options, correctAnswer:correct||q.correctAnswer, latex_content:gid('vLatex').value.trim(), diagram_image_url:q.diagram_image_url||q.question_image_url||gid('vDiagram').value.trim(), chapter:gid('vChapter').value.trim()||q.chapter, topic:gid('vTopic').value.trim()||q.topic, official_answer:gid('vOfficial').value.trim()||correct||q.official_answer, solution:gid('vSolution').value.trim()||q.solution, extraction_method:'ADMIN_REVIEWED_ORIGINAL_IMAGE' }, checklist:collectChecklist(), rejectionReason:gid('vRejectReason').value.trim() };
-    }
-    function saveReview(status, action) {
-      const payload = collectPayload();
-      if (!payload.admin) { alert('Administrator name is required.'); return; }
-      if (status === 'REJECTED' && !payload.rejectionReason) { alert('Rejection reason is required.'); return; }
-      if (status === 'VERIFIED_AND_READY') {
-        if (!checklistComplete(payload.checklist)) { alert('Complete all checklist items before approving.'); return; }
-        if (!payload.overrides.statement) { alert('Question statement/transcription is required.'); return; }
-        if (!payload.overrides.correctAnswer) { alert('Correct answer is required.'); return; }
-        if (q.type==='MCQ' && (!Array.isArray(payload.overrides.options) || payload.overrides.options.some(o=>!o.text))) { alert('All MCQ options are required.'); return; }
-        if (String(payload.overrides.correctAnswer) !== String(payload.overrides.official_answer)) { if(!confirm('Selected correct answer differs from official answer field. Continue only if you intentionally corrected transcription metadata.')) return; }
-      }
-      if (status === 'MANUAL_EXPERT_REVIEW') {
-        if (!payload.rejectionReason && !confirm('No expert-review note provided. Continue?')) return;
-      }
-      const state = getVerificationState(); state.adminName = payload.admin; const prev = state.reviews[q.id] || {}; const now = new Date().toISOString();
-      if (baseLocked && status !== 'VERIFIED_AND_READY') { alert('This question is already in the base verified bank. Status changes are blocked to prevent accidental overwrite.'); return; }
-      if (prev.status === status && status === 'VERIFIED_AND_READY' && JSON.stringify(prev.overrides||{}) === JSON.stringify(payload.overrides||{}) && JSON.stringify(prev.checklist||{}) === JSON.stringify(payload.checklist||{})) {
-        alert('Already approved with the same verification data. No duplicate approval recorded.');
-        return;
-      }
-      state.reviews[q.id] = { status, overrides: payload.overrides, checklist: payload.checklist, rejectionReason: payload.rejectionReason || '', verifiedBy: payload.admin, verifiedAt: now, createdAt: prev.createdAt || now, updatedAt: now, action, aiStatus: ai?.status || '', aiConfidence: ai?.confidence || '' };
-      state.history.unshift({ at: now, questionId:q.id, questionNumber:q.sourceQuestionNumber, action, admin:payload.admin, details: action + ' -> ' + status, rejectionReason: payload.rejectionReason || '', aiStatus: ai?.status || '' });
-      state.history = state.history.slice(0, 500);
-      saveVerificationState(state); refreshBank(); renderVerifyQuestion(q.id);
-    }
-    const loadAi = gid('loadAiBtn');
-    if (loadAi && ai) loadAi.addEventListener('click',()=>{
-      if (ai.extractedQuestion) gid('vStatement').value = ai.extractedQuestion;
-      if (Array.isArray(ai.extractedOptions) && q.type==='MCQ') {
-        ai.extractedOptions.forEach(o=>{ const inp=app.querySelector('[data-opt="'+o.id+'"]'); if(inp && o.text) inp.value=o.text; });
-      }
-      if (ai.officialAnswer) gid('vOfficial').value = ai.officialAnswer;
-      alert('Extracted draft loaded where safe. Still verify against the original image before approving.');
-    });
-    const expertBtn = gid('expertBtn');
-    if (expertBtn) expertBtn.addEventListener('click',()=>saveReview('MANUAL_EXPERT_REVIEW','SEND_FOR_EXPERT_REVIEW'));
-    gid('approveBtn').addEventListener('click',()=>saveReview('VERIFIED_AND_READY','APPROVE'));
-    gid('editApproveBtn').addEventListener('click',()=>saveReview('VERIFIED_AND_READY','EDIT_AND_APPROVE'));
-    gid('rejectBtn').addEventListener('click',()=>saveReview('REJECTED','REJECT'));
-  }
-
   function renderDedup() {
     stopExamTimer(); refreshBank();
     const r = buildDedupReport();
@@ -1124,10 +983,8 @@
     const h = location.hash.replace(/^#\/?/,'');
     if (h.startsWith('exam/')) renderExam(h.split('/')[1]);
     else if (h.startsWith('result/')) renderResult(h.split('/')[1]);
-    else if (h.startsWith('verify/')) renderVerifyQuestion(decodeURIComponent(h.slice('verify/'.length)));
     else if (h==='configure') renderConfigure();
     else if (h==='history') renderHistory();
-    else if (h==='verify') renderVerify();
     else if (h==='dedup') renderDedup();
     else renderDashboard();
   }
