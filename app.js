@@ -1,7 +1,7 @@
 (function () {
   'use strict';
 
-  const ALL_QUESTIONS = window.JEE_QUESTIONS || [];
+  const ALL_QUESTIONS = (window.JEE_QUESTIONS || []).concat(window.JEE_PYQ_QUESTIONS || []);
   const KNOWN_SOURCE_INSTITUTIONS = new Set(['NTA','Allen Career Institute','Aakash Institute','FIITJEE','Resonance','Narayana']);
   const REQUIRED_SOURCE_FIELDS = ['statement','sourceInstitution','sourceDocumentTitle','examYear','chapter','topic','sourceQuestionNumber','sourceUrlOrReference','verifiedAnswerStatus','solution'];
   function hasQuestionContent(q) {
@@ -42,7 +42,7 @@
     { value: 'chapter-wise', label: 'Chapter-wise', desc: 'Pick chapters within a subject.' },
     { value: 'topic-wise', label: 'Topic-wise', desc: 'Focus on specific topics/chapters.' },
     { value: 'mixed', label: 'Mixed Chapters', desc: 'Select multiple chapters across a subject.' },
-    { value: 'pyq', label: 'PYQ Practice', desc: 'Only official NTA PYQs with verified source metadata.' },
+    { value: 'pyq', label: 'PYQ Practice', desc: 'Chapter-wise official JEE Main PYQs with verified answer key.' },
     { value: 'weak-topic', label: 'Weak-topic Revision', desc: 'Adaptive: prioritizes your weak/incorrect topics.' },
   ];
 
@@ -163,8 +163,12 @@
       history: coerceArray(v.history, []) || []
     };
   }
-  function getVerificationState() { return normalizeVerificationState(read(VERIFICATION_KEY, defaultVerificationState())); }
-  function saveVerificationState(v) { write(VERIFICATION_KEY, normalizeVerificationState(v)); }
+  let verificationCache = null;
+  function getVerificationState() {
+    if (!verificationCache) verificationCache = normalizeVerificationState(read(VERIFICATION_KEY, defaultVerificationState()));
+    return verificationCache;
+  }
+  function saveVerificationState(v) { verificationCache = normalizeVerificationState(v); write(VERIFICATION_KEY, verificationCache); }
   function getReview(qid) { const s=getVerificationState(); return s.reviews[qid] || null; }
   function baseQuestionById(id) { return ALL_QUESTIONS.find(q => q.id === id) || null; }
   function mergedQuestion(q) {
@@ -518,12 +522,33 @@
     }
     const classifications = [];
     const seenPairs = new Set();
-    for (let i=0;i<all.length;i++) {
-      for (let j=i+1;j<all.length;j++) {
-        const pairKey = all[i].id+'__'+all[j].id;
-        if (seenPairs.has(pairKey)) continue;
-        const c = classifyPair(all[i], all[j]);
-        if (c) { seenPairs.add(pairKey); classifications.push({a:all[i], b:all[j], classification:c.type, similarity:c.similarity, hashA:c.hashA, hashB:c.hashB}); }
+    function addClassification(a, b, type, similarity) {
+      const k1 = a.id+'__'+b.id, k2 = b.id+'__'+a.id;
+      if (seenPairs.has(k1) || seenPairs.has(k2)) return;
+      seenPairs.add(k1);
+      classifications.push({a, b, classification:type, similarity, hashA:a._contentHash, hashB:b._contentHash});
+    }
+    for (const arr of byHash.values()) {
+      if (arr.length < 2) continue;
+      for (let i=0;i<arr.length;i++) for (let j=i+1;j<arr.length;j++) addClassification(arr[i], arr[j], 'EXACT_DUPLICATE', 1);
+    }
+    // Same source identity (institution + document + year + question number) is always an exact duplicate pair
+    const bySourceKey = new Map();
+    for (const q of all) {
+      const key = [q.sourceInstitution||'', q.sourceDocumentTitle||'', q.examYear||'', q.sourceQuestionNumber||''].join('||');
+      const arr = bySourceKey.get(key) || []; arr.push(q); bySourceKey.set(key, arr);
+    }
+    for (const arr of bySourceKey.values()) {
+      if (arr.length < 2) continue;
+      for (let i=0;i<arr.length;i++) for (let j=i+1;j<arr.length;j++) addClassification(arr[i], arr[j], 'EXACT_DUPLICATE', 1);
+    }
+    // Format/similar comparisons only among transcribed (non-placeholder) questions.
+    // Image-only placeholder questions are uniquely keyed per source question and must not be clustered by similarity.
+    const textQs = all.filter(q => !isPlaceholderQuestion(q));
+    for (let i=0;i<textQs.length;i++) {
+      for (let j=i+1;j<textQs.length;j++) {
+        const c = classifyPair(textQs[i], textQs[j]);
+        if (c) addClassification(textQs[i], textQs[j], c.type, c.similarity);
       }
     }
     const exactDupPairs = classifications.filter(c=>c.classification==='EXACT_DUPLICATE');
@@ -615,12 +640,33 @@
     const vs = q.verification_status || (q.verifiedAnswerStatus==='verified' ? 'VERIFIED_AND_READY' : 'PENDING_MANUAL_REVIEW');
     return '<span class="badge '+String(q.difficulty || 'medium').toLowerCase()+'">'+esc(q.difficulty || 'Medium')+'</span> <span class="badge '+(q.origin==='Institute'?'pattern':'pyq')+'">'+esc(q.origin || 'PYQ')+'</span>'+(vs!=='VERIFIED_AND_READY'?'<span class="badge" style="background:#fff3cd;color:#8a5a00">Pending review</span>':'')+(source?' <span class="muted" style="font-size:12px">'+esc(source)+'</span>':'');
   }
+  function resultOptionsHtml(q, selected) {
+    if (!Array.isArray(q.options) || q.options.length===0) return '';
+    const imageOptions = q.optionsInImage || q.options.every(o => !String(o.text||'').trim());
+    if (imageOptions) {
+      return '<div class="res-image-options">'+q.options.map(o=>{
+        const cor=o.id===q.correctAnswer, sel=o.id===selected;
+        return '<span class="res-image-option '+(cor?'correct':sel?'wrong':'')+'"><strong>'+esc(o.id)+'</strong>'+(cor?' <span>✓ Correct</span>':'')+(sel&&!cor?' <span class="tag">Your answer</span>':'')+(sel&&cor?' <span class="tag">Your answer</span>':'')+'</span>';
+      }).join('')+'</div>';
+    }
+    return '<div style="margin-bottom:10px;font-size:13px">'+q.options.map(o=>{const cor=o.id===q.correctAnswer, sel=o.id===selected;return '<div style="padding:6px 8px;margin-bottom:4px;border-radius:6px;background:'+(cor?'#e9f7ee':sel?'#fdeaea':'#fafbfc')+';border:1px solid '+(cor?'#bfe2c9':sel?'#efcaca':'#eef1f4')+'"><strong>'+o.id+'.</strong> '+esc(o.text)+(cor?' <span style="margin-left:8px;color:#1a7a55;font-weight:700">(Correct)</span>':'')+(sel&&!cor?' <span style="margin-left:8px;color:#c0392b;font-weight:700">(Your answer)</span>':'')+(sel&&cor?' <span style="margin-left:8px;color:#1a7a55;font-weight:700">(Your answer)</span>':'')+'</div>';}).join('')+'</div>';
+  }
   function renderQuestionContent(q) {
     const img = q.question_image_url || q.diagram_image_url || '';
     const text = (q.question_text || q.statement || '').trim();
     const latex = q.latex_content ? '<div class="q-latex">'+esc(q.latex_content)+'</div>' : '';
-    const image = img ? '<figure class="q-figure"><img src="'+esc(img)+'" alt="Original question '+esc(q.original_question_number||q.sourceQuestionNumber||'')+'" loading="lazy" onclick="window.open(this.src,\'_blank\')" style="cursor:zoom-in"><figcaption class="muted" style="margin-top:8px">Original NTA question image (click to zoom). '+(q.original_page_number?('Page '+esc(q.original_page_number)+'. '):'')+'<a href="'+esc(q.original_pdf_url||'https://cdnbbsr.s3waas.gov.in/s3f8e59f4b2fe7c5705bf878bbd494ccdf/uploads/2026/04/202604092096865379.pdf')+'" target="_blank" rel="noopener">Original PDF</a></figcaption></figure>' : '';
-    const showText = text && !/^\[Original NTA question image preserved\]/.test(text);
+    let image = '';
+    if (img) {
+      const isPyqImage = !!q.pyqId;
+      let cap = '';
+      if (isPyqImage) {
+        cap = 'Original question image (click to zoom).' + (q.examMeta ? ' '+esc(q.examMeta)+'.' : '') + (q.pyqId ? ' '+esc(q.pyqId)+'.' : '');
+      } else {
+        cap = 'Original NTA question image (click to zoom). ' + (q.original_page_number ? 'Page '+esc(q.original_page_number)+'. ' : '') + (q.original_pdf_url ? '<a href="'+esc(q.original_pdf_url)+'" target="_blank" rel="noopener">Original PDF</a>' : '');
+      }
+      image = '<figure class="q-figure"><img src="'+esc(img)+'" alt="Original question '+esc(q.pyqId||q.original_question_number||q.sourceQuestionNumber||'')+'" loading="lazy" onclick="window.open(this.src,\'_blank\')" style="cursor:zoom-in"><figcaption class="muted" style="margin-top:8px">'+cap+'</figcaption></figure>';
+    }
+    const showText = text && !/^\[Original (?:NTA )?question image preserved\]/i.test(text);
     return (showText?'<div class="q-text">'+esc(text)+'</div>':'') + latex + image;
   }
   function solutionHtml(q) {
@@ -637,7 +683,7 @@
   }
   function topbar(active) {
     return '<header class="topbar"><div class="brand"><div class="logo">J</div><div><div>JEE Main 2027 Prep</div><div class="tag">Adaptive mock-test platform</div></div></div>'+
-      '<nav><a href="#/" class="'+(active==='home'?'active':'')+'">Dashboard</a><a href="#/configure" class="'+(active==='configure'?'active':'')+'">New Test</a><a href="#/history" class="'+(active==='history'?'active':'')+'">History</a><a href="#/dedup" class="'+(active==='dedup'?'active':'')+'">Unique Questions</a></nav></header>';
+      '<nav><a href="#/" class="'+(active==='home'?'active':'')+'">Dashboard</a><a href="#/configure" class="'+(active==='configure'?'active':'')+'">New Test</a><a href="#/problems" class="'+(active==='problems'?'active':'')+'">Whole Problems</a><a href="#/history" class="'+(active==='history'?'active':'')+'">History</a><a href="#/dedup" class="'+(active==='dedup'?'active':'')+'">Unique Questions</a></nav></header>';
   }
 
   const app = document.getElementById('app');
@@ -663,7 +709,7 @@
         card('Verified Questions', vs.verified, 'Eligible for exams', vs.verified===vs.total?'good':'warn')+
         card('Pending Review', vs.pending, 'Blocked from exams', vs.pending?'warn':'good')+
         card('Rejected', vs.rejected, 'Blocked from exams', vs.rejected?'bad':'')+
-        card('Total Source Questions', vs.total, 'NTA 2026-04-02 Shift 1', '')+
+        card('Total Source Questions', vs.total, 'All loaded sources', '')+
       '</div>'+
       '<div class="grid grid-4" style="margin-bottom:20">'+
         card('Tests Taken', p.testsAttempted, 'Completed attempts', '')+
@@ -687,9 +733,10 @@
   function barRow(label, pct) { return '<div class="bar-row"><div class="bar-label" title="'+esc(label)+'">'+esc(label)+'</div><div class="bar-track"><div class="bar-fill" style="width:'+Math.max(pct,2)+'%;background:'+(pct<50?'#d9534f':pct<75?'#e09a2a':'#2e9b5a')+'"></div></div><div class="bar-val">'+pct.toFixed(0)+'%</div></div>'; }
 
   let cfg = { mode:'full-subject', subjects:['Physics'], chapters:[] };
-  function needsChapters(mode) { return ['chapter-wise','topic-wise','mixed'].includes(mode); }
+  function needsChapters(mode) { return ['chapter-wise','topic-wise','mixed','pyq'].includes(mode); }
   function configureSubtitle(mode) {
     if (mode === 'full-mock') return 'All three subjects, all chapters and the full JEE pattern are included automatically.';
+    if (mode === 'pyq') return 'Chapter-wise PYQ Practice: choose a subject and one or more chapters; only official JEE Main PYQs from the verified bank are included.';
     if (needsChapters(mode)) return 'Choose a subject and at least one chapter for this focused test.';
     return 'All chapters of the selected subject are included automatically. No chapter selection is needed.';
   }
@@ -704,7 +751,10 @@
     refreshBank();
     const eff = cfg.mode==='full-mock' ? SUBJECTS.slice() : cfg.subjects;
     const cfgObj = configFor(eff);
-    const chapters = Array.from(new Set(QS.filter(q=>eff[0]&&q.subject===eff[0]).map(q=>q.chapter)));
+    const subjectQs = QS.filter(q=>eff[0]&&q.subject===eff[0] && (cfg.mode!=='pyq'||q.origin==='PYQ'));
+    const chapterCounts = {};
+    for (const q of subjectQs) chapterCounts[q.chapter] = (chapterCounts[q.chapter]||0)+1;
+    const chapters = Object.keys(chapterCounts).sort((a,b)=>a.localeCompare(b));
     const poolCount = QS.filter(q => eff.includes(q.subject) && (!cfg.chapters.length||cfg.chapters.includes(q.chapter)) && (cfg.mode!=='pyq'||q.origin==='PYQ')).length;
     const needChapters = needsChapters(cfg.mode);
     const canStart = eff.length>0 && (!needChapters||cfg.chapters.length>0) && poolCount>0;
@@ -717,7 +767,7 @@
       '<div class="section-title" style="margin-top:20"><span class="bar"></span>Subject</div><div class="chips">'+SUBJECTS.map(s=>'<div class="chip '+(eff.includes(s)?'active':'')+'" data-subject="'+s+'">'+s+'</div>').join('')+'</div>'+
       (cfg.mode==='full-mock'?'<div class="muted" style="margin-top:8px">Full mock includes all three subjects.</div>':'')+
       noChaptersNote+
-      (needChapters?'<div class="section-title" style="margin-top:20"><span class="bar"></span>Chapters ('+esc(eff[0]||'')+')</div><div class="chips">'+chapters.map(c=>'<div class="chip '+(cfg.chapters.includes(c)?'active green':'')+'" data-chapter="'+esc(c)+'">'+esc(c)+'</div>').join('')+'</div>':'')+'</div>'+
+      (needChapters?'<div class="section-title" style="margin-top:20"><span class="bar"></span>Chapters ('+esc(eff[0]||'')+')</div><div class="chips">'+chapters.map(c=>'<div class="chip '+(cfg.chapters.includes(c)?'active green':'')+'" data-chapter="'+esc(c)+'">'+esc(c)+' <span class="muted" style="font-weight:500">('+chapterCounts[c]+')</span></div>').join('')+'</div>':'')+'</div>'+
       '<div class="card"><div class="section-title"><span class="bar"></span>Exam Configuration</div><table><tbody>'+
       '<tr><td class="muted">Pattern</td><td>JEE Main Paper 1 (B.E./B.Tech) style</td></tr>'+
       '<tr><td class="muted">Subjects</td><td>'+eff.join(', ')+'</td></tr>'+
@@ -860,10 +910,18 @@
 
     let optionsHtml='';
     if (q?.type==='MCQ' && q.options) {
-      optionsHtml='<div class="options">'+q.options.map(o=>{
-        const sel=resp.answer===o.id;
-        return '<label class="option '+(sel?'selected':'')+'"><input type="radio" name="qopt" '+(sel?'checked':'')+' data-answer="'+esc(o.id)+'"><span class="opt-id">'+o.id+'.</span><span class="opt-text">'+esc(o.text)+'</span></label>';
-      }).join('')+'</div>';
+      const imageOptions = q.optionsInImage || q.options.every(o => !String(o.text||'').trim());
+      if (imageOptions) {
+        optionsHtml='<div class="image-options-wrap"><div class="image-options-label">Select the correct option (options are shown in the question image):</div><div class="image-options">'+q.options.map(o=>{
+          const sel=resp.answer===o.id;
+          return '<label class="image-option '+(sel?'selected':'')+'"><input type="radio" name="qopt" '+(sel?'checked':'')+' data-answer="'+esc(o.id)+'"><span class="opt-id">'+esc(o.id)+'</span></label>';
+        }).join('')+'</div></div>';
+      } else {
+        optionsHtml='<div class="options">'+q.options.map(o=>{
+          const sel=resp.answer===o.id;
+          return '<label class="option '+(sel?'selected':'')+'"><input type="radio" name="qopt" '+(sel?'checked':'')+' data-answer="'+esc(o.id)+'"><span class="opt-id">'+o.id+'.</span><span class="opt-text">'+esc(o.text)+'</span></label>';
+        }).join('')+'</div>';
+      }
     } else if (q?.type==='NUMERICAL') {
       optionsHtml='<div style="font-size:13px;color:#5a6875;margin-bottom:8">Enter your numerical answer (integer/decimal):</div><input class="num-input" id="numAns" type="text" inputmode="decimal" placeholder="e.g. 2.5" value="'+esc(resp.answer||'')+'">';
     }
@@ -920,7 +978,7 @@
         const qNo=displayQuestionNo(paper,r.questionResults.indexOf(res),subIdx);
         return '<div class="result-q '+res.status+'"><div class="rq-head"><div><span style="font-weight:700;margin-right:8">Q'+qNo+'.</span><span class="muted">'+esc(q.subject)+' • '+esc(q.chapter)+' • '+esc(q.topic)+'</span></div><div style="display:flex;gap:6;alignItems:center;flex-wrap:wrap">'+badge(q)+'<span class="pill '+(res.status==='correct'?'ok':res.status==='incorrect'?'bad':'neu')+'">'+(res.status==='correct'?'Correct (+'+res.marks+')':res.status==='incorrect'?'Incorrect ('+res.marks+')':'Unattempted (0)')+'</span></div></div>'+
           renderQuestionContent(q)+
-          (q.options?'<div style="margin-bottom:10;font-size:13px">'+q.options.map(o=>{const cor=o.id===q.correctAnswer, sel=o.id===res.selected;return '<div style="padding:6px 8px;margin-bottom:4px;border-radius:6px;background:'+(cor?'#e9f7ee':sel?'#fdeaea':'#fafbfc')+';border:1px solid '+(cor?'#bfe2c9':sel?'#efcaca':'#eef1f4')+'"><strong>'+o.id+'.</strong> '+esc(o.text)+(cor?' <span style="margin-left:8px;color:#1a7a55;font-weight:700">(Correct)</span>':'')+(sel&&!cor?' <span style="margin-left:8px;color:#c0392b;font-weight:700">(Your answer)</span>':'')+(sel&&cor?' <span style="margin-left:8px;color:#1a7a55;font-weight:700">(Your answer)</span>':'')+'</div>';}).join('')+'</div>':'')+
+          resultOptionsHtml(q, res.selected)+
           '<div class="rq-answers"><span><strong>Your answer:</strong> '+(res.selected??'<span class="muted">Not answered</span>')+'</span><span><strong>Correct answer:</strong> <span style="color:#1a7a55;font-weight:700">'+esc(q.correctAnswer)+'</span></span><span><strong>Time:</strong> '+res.timeSpentSec+'s</span>'+(res.status!=='correct'?'<span><strong>Mistake type:</strong> <span style="color:#a04a1a">'+esc(res.mistakeCategory)+'</span></span>':'')+'</div>'+
           solutionHtml(q)+'</div>';
       }).join(''))+'</div></div>');
@@ -939,6 +997,86 @@
       '<div class="card" style="margin-bottom:20"><h3>Recent Score Trend</h3>'+(p.recentScores.length===0?'<div class="muted">No scores yet.</div>':'<div class="bar-chart">'+p.recentScores.slice(0,10).map(s=>{const pct=s.max?s.score/s.max*100:0;return '<div class="bar-row"><div class="bar-label">'+new Date(s.date).toLocaleDateString()+'</div><div class="bar-track"><div class="bar-fill" style="width:'+Math.max(pct,2)+'%;background:'+(pct>=70?'#2e9b5a':pct>=45?'#e09a2a':'#d9534f')+'"></div></div><div class="bar-val">'+s.score+'/'+s.max+'</div></div>';}).join('')+'</div>')+'</div>'+
       '<div class="card"><h3>All Attempts</h3>'+(attempts.length===0?'<div class="empty">No attempts yet.</div>':'<table><thead><tr><th>Date</th><th>Mode</th><th>Subjects</th><th>Score</th><th>Accuracy</th><th>Time</th><th></th></tr></thead><tbody>'+attempts.map(a=>{const pp=papers.find(x=>x.id===a.paperId);return '<tr><td>'+new Date(a.submittedAt).toLocaleString()+'</td><td>'+esc(pp?.mode||'-')+'</td><td>'+esc((pp?.config?.subjects || []).join(', ') || '-')
 +'</td><td style="font-weight:600">'+a.score.totalScore+'/'+a.score.maxMarks+'</td><td style="color:'+(a.score.accuracy>=75?'#1a7a55':'#b86a00')+';font-weight:600">'+a.score.accuracy.toFixed(1)+'%</td><td>'+Math.round(a.score.totalTimeSec/60)+' min</td><td><a class="btn btn-secondary btn-sm" href="#/result/'+a.id+'">Analysis</a></td></tr>';}).join('')+'</tbody></table>')+'</div></div>');
+  }
+
+  const wpState = { chapter:'All', type:'All', year:'All', page:1, pageSize:24 };
+  function renderWholeProblems() {
+    stopExamTimer(); refreshBank();
+    const allPyq = QS.filter(q => q.pyqId);
+    const chapters = Array.from(new Set(allPyq.map(q=>q.chapter)));
+    const chapterCounts = {};
+    for (const q of allPyq) chapterCounts[q.chapter] = (chapterCounts[q.chapter]||0)+1;
+    const years = Array.from(new Set(allPyq.map(q=>q.examYear))).sort((a,b)=>b-a);
+    if (wpState.chapter!=='All' && !chapters.includes(wpState.chapter)) wpState.chapter='All';
+    if (wpState.year!=='All' && !years.some(y=>String(y)===String(wpState.year))) wpState.year='All';
+    const filtered = allPyq.filter(q =>
+      (wpState.chapter==='All'||q.chapter===wpState.chapter) &&
+      (wpState.type==='All'||q.type===wpState.type) &&
+      (wpState.year==='All'||String(q.examYear)===String(wpState.year)));
+    const total = filtered.length;
+    const pages = Math.max(1, Math.ceil(total/wpState.pageSize));
+    wpState.page = Math.min(Math.max(1, wpState.page), pages);
+    const start = (wpState.page-1)*wpState.pageSize;
+    const pageItems = filtered.slice(start, start+wpState.pageSize);
+    const numCount = filtered.filter(q=>q.type==='NUMERICAL').length;
+    const mcqCount = total - numCount;
+
+    let itemsHtml = '';
+    let lastChapter = null;
+    for (const q of pageItems) {
+      if (q.chapter !== lastChapter) {
+        lastChapter = q.chapter;
+        itemsHtml += '<div class="wp-chapter-head"><div><h2>'+esc(q.chapter)+'</h2><div class="muted">'+chapterCounts[q.chapter]+' questions in this chapter</div></div><button class="btn btn-secondary btn-sm" data-practice-chapter="'+esc(q.chapter)+'">Practice this chapter</button></div>';
+      }
+      let ansHtml = '';
+      if (q.type==='MCQ') {
+        ansHtml = '<div class="wp-answer-row"><span class="ans-label">Answer key:</span>'+q.options.map(o=>'<span class="ans-opt '+(o.id===q.correctAnswer?'correct':'')+'">'+esc(o.id)+'</span>').join('')+'<span class="ans-value">Correct option: '+esc(q.correctAnswer)+'</span></div>';
+      } else {
+        ansHtml = '<div class="wp-answer-row"><span class="ans-label">Answer key:</span><span class="ans-value numeric">'+esc(q.correctAnswer)+'</span></div>';
+      }
+      itemsHtml += '<div class="wp-card" id="wp-'+esc(q.id)+'">'+
+        '<div class="wp-head"><div><span class="wp-id">'+esc(q.pyqId||q.id)+'</span> <span class="wp-meta">'+esc(q.examMeta||'')+'</span></div><div class="wp-badges"><span class="badge pyq">PYQ</span><span class="badge" style="background:#eef2f5;color:#4a5a68">'+esc(q.type==='MCQ'?'MCQ':'Numerical')+'</span></div></div>'+
+        '<div class="wp-topic muted">'+esc(q.chapter)+' • '+esc(q.topic)+'</div>'+
+        renderQuestionContent(q)+
+        ansHtml+
+        '</div>';
+    }
+
+    app.innerHTML = layout('app-shell', topbar('problems')+
+      '<div class="page"><h1 class="page-title">Whole Problems — JEE Main Physics PYQs (2020–2026)</h1>'+
+      '<p class="page-sub">All '+allPyq.length+' image-based PYQs from the chapter-wise Physics bank. Every question image is shown exactly as in the source, with the official answer key mapped to the correct option/value.</p>'+
+      '<div class="grid grid-4" style="margin-bottom:18">'+
+        card('Total Problems', allPyq.length, 'Physics PYQs (2020–2026)', '')+
+        card('Filtered', total, mcqCount+' MCQ + '+numCount+' Numerical', '')+
+        card('Chapters', chapters.length, 'Chapter-wise sections', '')+
+        card('Years', years.length, years[years.length-1]+'–'+years[0], '')+
+      '</div>'+
+      '<div class="card" style="margin-bottom:18"><div class="wp-filters">'+
+        '<div><label class="muted">Chapter</label><select id="wpChapter"><option value="All">All chapters ('+allPyq.length+')</option>'+chapters.map(c=>'<option value="'+esc(c)+'" '+(wpState.chapter===c?'selected':'')+'>'+esc(c)+' ('+chapterCounts[c]+')</option>').join('')+'</select></div>'+
+        '<div><label class="muted">Question type</label><select id="wpType"><option value="All">All types</option><option value="MCQ" '+(wpState.type==='MCQ'?'selected':'')+'>MCQ</option><option value="NUMERICAL" '+(wpState.type==='NUMERICAL'?'selected':'')+'>Numerical</option></select></div>'+
+        '<div><label class="muted">Year</label><select id="wpYear"><option value="All">All years</option>'+years.map(y=>'<option value="'+y+'" '+(String(wpState.year)===String(y)?'selected':'')+'>'+y+'</option>').join('')+'</select></div>'+
+        '<div style="align-self:flex-end"><button class="btn btn-secondary btn-sm" id="wpReset">Reset filters</button></div>'+
+      '</div></div>'+
+      (pageItems.length? itemsHtml : '<div class="empty">No questions match these filters.</div>')+
+      (pages>1?'<div class="wp-pager"><button class="btn btn-secondary btn-sm" id="wpPrev" '+(wpState.page<=1?'disabled':'')+'>← Previous</button><span class="muted">Page '+wpState.page+' of '+pages+' • showing '+(start+1)+'–'+(start+pageItems.length)+' of '+total+'</span><button class="btn btn-secondary btn-sm" id="wpNext" '+(wpState.page>=pages?'disabled':'')+'>Next →</button></div>':'')+
+      '</div>');
+
+    const selCh = document.getElementById('wpChapter');
+    if (selCh) selCh.addEventListener('change', e=>{ wpState.chapter=e.target.value; wpState.page=1; renderWholeProblems(); });
+    const selTy = document.getElementById('wpType');
+    if (selTy) selTy.addEventListener('change', e=>{ wpState.type=e.target.value; wpState.page=1; renderWholeProblems(); });
+    const selYr = document.getElementById('wpYear');
+    if (selYr) selYr.addEventListener('change', e=>{ wpState.year=e.target.value; wpState.page=1; renderWholeProblems(); });
+    const reset = document.getElementById('wpReset');
+    if (reset) reset.addEventListener('click', ()=>{ wpState.chapter='All'; wpState.type='All'; wpState.year='All'; wpState.page=1; renderWholeProblems(); });
+    const prev = document.getElementById('wpPrev');
+    if (prev) prev.addEventListener('click', ()=>{ if (wpState.page>1) { wpState.page--; renderWholeProblems(); window.scrollTo({top:0,behavior:'smooth'}); } });
+    const next = document.getElementById('wpNext');
+    if (next) next.addEventListener('click', ()=>{ if (wpState.page<pages) { wpState.page++; renderWholeProblems(); window.scrollTo({top:0,behavior:'smooth'}); } });
+    app.querySelectorAll('[data-practice-chapter]').forEach(btn=>btn.addEventListener('click', ()=>{
+      cfg.mode='pyq'; cfg.subjects=['Physics']; cfg.chapters=[btn.dataset.practiceChapter];
+      location.hash='#/configure';
+    }));
   }
 
   function renderDedup() {
@@ -985,6 +1123,7 @@
     else if (h.startsWith('result/')) renderResult(h.split('/')[1]);
     else if (h==='configure') renderConfigure();
     else if (h==='history') renderHistory();
+    else if (h==='problems') renderWholeProblems();
     else if (h==='dedup') renderDedup();
     else renderDashboard();
   }

@@ -31,7 +31,7 @@ Each student's attempts and progress are stored in their own browser using `loca
 
 ## Question authenticity policy
 
-`questions.js` is the verified question bank. Every active question must include the original statement, original options where applicable, source institution, source document title, examination/publication year, chapter, topic, original question number, source URL/reference, verified answer status and a solution.
+`questions.js` is the verified question bank (NTA 2026-04-02 Shift 1 paper). `questions_pyq.js` holds the 3,980 image-based JEE Main Physics PYQs (2020–2026) imported from the PrepWiser chapter-wise compilation, with each question image stored as-is under `assets/questions/jee-main-pyq-physics/` and the official answer key mapped to options/numeric answers. Every active question must include the original statement or question image, original options where applicable, source institution, source document title, examination/publication year, chapter, topic, original question number, source URL/reference, verified answer status and a solution.
 
 The app rejects any question that does not satisfy those fields. Only official NTA papers/answer keys or identifiable material from established JEE institutes are permitted. AI-generated questions, invented PYQ labels, invented years/shifts and unverified internet questions are blocked.
 
