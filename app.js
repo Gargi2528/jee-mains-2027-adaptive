@@ -1,7 +1,7 @@
 (function () {
   'use strict';
 
-  const ALL_QUESTIONS = (window.JEE_QUESTIONS || []).concat(window.JEE_PYQ_QUESTIONS || []);
+  const ALL_QUESTIONS = (window.JEE_QUESTIONS || []).concat(window.JEE_PYQ_QUESTIONS || [], window.JEE_CHEM_PYQ_QUESTIONS || []);
   const KNOWN_SOURCE_INSTITUTIONS = new Set(['NTA','Allen Career Institute','Aakash Institute','FIITJEE','Resonance','Narayana']);
   const REQUIRED_SOURCE_FIELDS = ['statement','sourceInstitution','sourceDocumentTitle','examYear','chapter','topic','sourceQuestionNumber','sourceUrlOrReference','verifiedAnswerStatus','solution'];
   function hasQuestionContent(q) {
@@ -326,9 +326,21 @@
     const n = Number(t);
     return Number.isNaN(n) ? t.toLowerCase() : String(parseFloat(n.toFixed(6)));
   }
+  function mcqAnswerParts(v) {
+    if (Array.isArray(v)) return v.map(x => String(x).trim().toUpperCase()).filter(Boolean).sort();
+    return String(v == null ? '' : v).split(',').map(x => String(x).trim().toUpperCase()).filter(Boolean).sort();
+  }
+  function mcqCanonicalAnswer(v) { return mcqAnswerParts(v).join(', '); }
+  function correctMcqParts(q) {
+    if (Array.isArray(q.correctAnswers) && q.correctAnswers.length) {
+      return q.correctAnswers.map(x => String(x).trim().toUpperCase()).filter(Boolean).sort();
+    }
+    return mcqAnswerParts(q.correctAnswer || q.official_answer || '');
+  }
+  function isMultiAnswer(q) { return q && q.type === 'MCQ' && correctMcqParts(q).length > 1; }
   function isCorrect(q, a) {
     if (a === null || String(a).trim() === '') return false;
-    if (q.type === 'MCQ') return String(a).trim().toUpperCase() === q.correctAnswer.trim().toUpperCase();
+    if (q.type === 'MCQ') return mcqCanonicalAnswer(a) === correctMcqParts(q).join(', ');
     return normalizeNum(a) === normalizeNum(q.correctAnswer);
   }
   function classify(q, answer, time) {
@@ -642,14 +654,20 @@
   }
   function resultOptionsHtml(q, selected) {
     if (!Array.isArray(q.options) || q.options.length===0) return '';
+    const correctParts = new Set(correctMcqParts(q));
+    const selectedParts = new Set(mcqAnswerParts(selected));
     const imageOptions = q.optionsInImage || q.options.every(o => !String(o.text||'').trim());
     if (imageOptions) {
       return '<div class="res-image-options">'+q.options.map(o=>{
-        const cor=o.id===q.correctAnswer, sel=o.id===selected;
-        return '<span class="res-image-option '+(cor?'correct':sel?'wrong':'')+'"><strong>'+esc(o.id)+'</strong>'+(cor?' <span>✓ Correct</span>':'')+(sel&&!cor?' <span class="tag">Your answer</span>':'')+(sel&&cor?' <span class="tag">Your answer</span>':'')+'</span>';
+        const cor=correctParts.has(o.id), sel=selectedParts.has(o.id);
+        const cls = cor ? 'correct' : sel ? 'wrong' : '';
+        return '<span class="res-image-option '+cls+'"><strong>'+esc(o.id)+'</strong>'+(cor?' <span>✓ Correct</span>':'')+(sel?' <span class="tag">Your answer</span>':'')+'</span>';
       }).join('')+'</div>';
     }
-    return '<div style="margin-bottom:10px;font-size:13px">'+q.options.map(o=>{const cor=o.id===q.correctAnswer, sel=o.id===selected;return '<div style="padding:6px 8px;margin-bottom:4px;border-radius:6px;background:'+(cor?'#e9f7ee':sel?'#fdeaea':'#fafbfc')+';border:1px solid '+(cor?'#bfe2c9':sel?'#efcaca':'#eef1f4')+'"><strong>'+o.id+'.</strong> '+esc(o.text)+(cor?' <span style="margin-left:8px;color:#1a7a55;font-weight:700">(Correct)</span>':'')+(sel&&!cor?' <span style="margin-left:8px;color:#c0392b;font-weight:700">(Your answer)</span>':'')+(sel&&cor?' <span style="margin-left:8px;color:#1a7a55;font-weight:700">(Your answer)</span>':'')+'</div>';}).join('')+'</div>';
+    return '<div style="margin-bottom:10px;font-size:13px">'+q.options.map(o=>{
+      const cor=correctParts.has(o.id), sel=selectedParts.has(o.id);
+      return '<div style="padding:6px 8px;margin-bottom:4px;border-radius:6px;background:'+(cor?'#e9f7ee':sel?'#fdeaea':'#fafbfc')+';border:1px solid '+(cor?'#bfe2c9':sel?'#efcaca':'#eef1f4')+'"><strong>'+o.id+'.</strong> '+esc(o.text)+(cor?' <span style="margin-left:8px;color:#1a7a55;font-weight:700">(Correct)</span>':'')+(sel?' <span style="margin-left:8px;color:'+(cor?'#1a7a55':'#c0392b')+';font-weight:700">(Your answer)</span>':'')+'</div>';
+    }).join('')+'</div>';
   }
   function renderQuestionContent(q) {
     const img = q.question_image_url || q.diagram_image_url || '';
@@ -859,6 +877,18 @@
     r.status = r.answer ? (marked?'answered_marked':'answered') : (marked?'marked':'not_answered');
     persistExam(a); drawExam();
   }
+  function toggleMultiAnswer(qid, optionId) {
+    const st=examState; if (!st) return;
+    const a=JSON.parse(JSON.stringify(st.attempt));
+    const r=a.responses[qid]; if (!r) return;
+    const marked = r.status==='marked'||r.status==='answered_marked';
+    const parts = mcqAnswerParts(r.answer);
+    const next = parts.includes(optionId) ? parts.filter(x => x !== optionId) : parts.concat(optionId).sort();
+    r.answer = next.length ? next.join(', ') : null;
+    r.visited=true;
+    r.status = r.answer ? (marked?'answered_marked':'answered') : (marked?'marked':'not_answered');
+    persistExam(a); drawExam();
+  }
   function clearResponse() {
     const st=examState; if (!st) return;
     const qid=st.paper.questionIds[st.attempt.currentIndex];
@@ -909,17 +939,21 @@
     for (const id of paper.questionIds) { const s=a.responses[id]?.status||'not_visited'; if(s==='not_visited')counts.nv++; else if(s==='not_answered')counts.na++; else if(s==='answered')counts.a++; else if(s==='marked')counts.m++; else if(s==='answered_marked')counts.am++; }
 
     let optionsHtml='';
+    const multiAnswer = isMultiAnswer(q);
     if (q?.type==='MCQ' && q.options) {
       const imageOptions = q.optionsInImage || q.options.every(o => !String(o.text||'').trim());
+      const inputType = multiAnswer ? 'checkbox' : 'radio';
+      const inputName = multiAnswer ? '' : 'name="qopt" ';
+      const selectedSet = new Set(mcqAnswerParts(resp.answer));
       if (imageOptions) {
-        optionsHtml='<div class="image-options-wrap"><div class="image-options-label">Select the correct option (options are shown in the question image):</div><div class="image-options">'+q.options.map(o=>{
-          const sel=resp.answer===o.id;
-          return '<label class="image-option '+(sel?'selected':'')+'"><input type="radio" name="qopt" '+(sel?'checked':'')+' data-answer="'+esc(o.id)+'"><span class="opt-id">'+esc(o.id)+'</span></label>';
+        optionsHtml='<div class="image-options-wrap"><div class="image-options-label">'+(multiAnswer?'Select all correct options (options are shown in the question image):':'Select the correct option (options are shown in the question image):')+'</div><div class="image-options">'+q.options.map(o=>{
+          const sel=selectedSet.has(o.id);
+          return '<label class="image-option '+(sel?'selected':'')+'"><input type="'+inputType+'" '+inputName+(sel?'checked':'')+' data-answer="'+esc(o.id)+'"><span class="opt-id">'+esc(o.id)+'</span></label>';
         }).join('')+'</div></div>';
       } else {
         optionsHtml='<div class="options">'+q.options.map(o=>{
-          const sel=resp.answer===o.id;
-          return '<label class="option '+(sel?'selected':'')+'"><input type="radio" name="qopt" '+(sel?'checked':'')+' data-answer="'+esc(o.id)+'"><span class="opt-id">'+o.id+'.</span><span class="opt-text">'+esc(o.text)+'</span></label>';
+          const sel=selectedSet.has(o.id);
+          return '<label class="option '+(sel?'selected':'')+'"><input type="'+inputType+'" '+inputName+(sel?'checked':'')+' data-answer="'+esc(o.id)+'"><span class="opt-id">'+o.id+'.</span><span class="opt-text">'+esc(o.text)+'</span></label>';
         }).join('')+'</div>';
       }
     } else if (q?.type==='NUMERICAL') {
@@ -934,7 +968,7 @@
         let ans=0; for(const i of idxs){const stt=a.responses[paper.questionIds[i]]?.status; if(stt==='answered'||stt==='answered_marked')ans++;}
         return '<button class="subject-tab '+(currentSub===s?'active':'')+'" data-subject-tab="'+s+'">'+s+'<span class="sub-score">'+ans+'/'+idxs.length+'</span></button>';
       }).join('')+'</div>'+
-      '<div class="q-panel">'+(q?'<div class="q-header"><div><div class="q-num">'+esc(currentSub)+' Question '+localNo+' <span style="color:#6a7a88;font-weight:500">of '+localTotal+'</span></div><div style="font-size:12px;color:#6a7a88;margin-top:4">'+esc(q.chapter)+' • '+esc(q.topic)+'</div></div><div class="q-meta">'+badge(q)+'<span class="badge" style="background:#eef2f5;color:#4a5a68">'+(q.type==='MCQ'?'Section A (MCQ)':'Section B (Numerical)')+'</span><span style="font-size:12px;color:#5a6875">+'+paper.config.marksCorrect+' / '+paper.config.marksIncorrect+'</span></div></div>'+renderQuestionContent(q)+optionsHtml+'<div class="exam-actions"><button class="btn btn-secondary" id="markNext">Mark for Review & Next</button><button class="btn btn-secondary" id="clearResp">Clear Response</button><div class="spacer"></div><button class="btn btn-secondary" id="prevQ" '+(a.currentIndex===0?'disabled':'')+'>Previous</button><button class="btn btn-primary" id="saveNext">Save & Next</button></div>':'<div class="empty">Question not found.</div>')+'</div></div>'+
+      '<div class="q-panel">'+(q?'<div class="q-header"><div><div class="q-num">'+esc(currentSub)+' Question '+localNo+' <span style="color:#6a7a88;font-weight:500">of '+localTotal+'</span></div><div style="font-size:12px;color:#6a7a88;margin-top:4">'+esc(q.chapter)+' • '+esc(q.topic)+'</div></div><div class="q-meta">'+badge(q)+'<span class="badge" style="background:#eef2f5;color:#4a5a68">'+(q.type==='MCQ'?'Section A (MCQ)':'Section B (Numerical)')+'</span>'+(multiAnswer?'<span class="badge" style="background:#fff3cd;color:#8a5a00">Multiple correct</span>':'')+'<span style="font-size:12px;color:#5a6875">+'+paper.config.marksCorrect+' / '+paper.config.marksIncorrect+'</span></div></div>'+renderQuestionContent(q)+optionsHtml+'<div class="exam-actions"><button class="btn btn-secondary" id="markNext">Mark for Review & Next</button><button class="btn btn-secondary" id="clearResp">Clear Response</button><div class="spacer"></div><button class="btn btn-secondary" id="prevQ" '+(a.currentIndex===0?'disabled':'')+'>Previous</button><button class="btn btn-primary" id="saveNext">Save & Next</button></div>':'<div class="empty">Question not found.</div>')+'</div></div>'+
       '<aside class="exam-side"><div class="palette-head"><h3>Question Palette</h3><div class="muted">Click a number to jump</div></div><div class="palette-legend"><div class="leg"><span class="leg-box nv"></span> Not Visited ('+counts.nv+')</div><div class="leg"><span class="leg-box na"></span> Not Answered ('+counts.na+')</div><div class="leg"><span class="leg-box a"></span> Answered ('+counts.a+')</div><div class="leg"><span class="leg-box m"></span> Marked ('+counts.m+')</div><div class="leg" style="grid-column:span 2"><span class="leg-box am"></span> Answered & Marked ('+counts.am+')</div></div>'+
       paper.config.subjects.map(s=>'<div class="palette-section"><h4>'+s+'</h4><div class="palette-grid">'+(subIdx[s]||[]).map((i,localI)=>{
         const id=paper.questionIds[i]; const stt=a.responses[id]?.status||'not_visited';
@@ -946,7 +980,9 @@
 
     app.querySelectorAll('[data-q]').forEach(el=>el.addEventListener('click',()=>goTo(parseInt(el.dataset.q,10))));
     app.querySelectorAll('[data-subject-tab]').forEach(el=>el.addEventListener('click',()=>{ const idxs=subIdx[el.dataset.subjectTab]||[]; if(idxs.length) goTo(idxs[0]); }));
-    app.querySelectorAll('[data-answer]').forEach(el=>el.addEventListener('change',()=>setAnswer(qid,el.dataset.answer)));
+    app.querySelectorAll('[data-answer]').forEach(el=>el.addEventListener('change',()=>{
+      if (isMultiAnswer(q)) toggleMultiAnswer(qid, el.dataset.answer); else setAnswer(qid, el.dataset.answer);
+    }));
     const num=document.getElementById('numAns');
     if (num) num.addEventListener('input',e=>setAnswer(qid,e.target.value));
     const sv=document.getElementById('saveNext'); if(sv) sv.addEventListener('click',()=>{ goTo(a.currentIndex+1); });
@@ -999,18 +1035,30 @@
 +'</td><td style="font-weight:600">'+a.score.totalScore+'/'+a.score.maxMarks+'</td><td style="color:'+(a.score.accuracy>=75?'#1a7a55':'#b86a00')+';font-weight:600">'+a.score.accuracy.toFixed(1)+'%</td><td>'+Math.round(a.score.totalTimeSec/60)+' min</td><td><a class="btn btn-secondary btn-sm" href="#/result/'+a.id+'">Analysis</a></td></tr>';}).join('')+'</tbody></table>')+'</div></div>');
   }
 
-  const wpState = { chapter:'All', type:'All', year:'All', page:1, pageSize:24 };
+  const wpState = { subject:'All', chapterKey:'All', type:'All', year:'All', page:1, pageSize:24 };
   function renderWholeProblems() {
     stopExamTimer(); refreshBank();
     const allPyq = QS.filter(q => q.pyqId);
-    const chapters = Array.from(new Set(allPyq.map(q=>q.chapter)));
-    const chapterCounts = {};
-    for (const q of allPyq) chapterCounts[q.chapter] = (chapterCounts[q.chapter]||0)+1;
-    const years = Array.from(new Set(allPyq.map(q=>q.examYear))).sort((a,b)=>b-a);
-    if (wpState.chapter!=='All' && !chapters.includes(wpState.chapter)) wpState.chapter='All';
+    const chapterKeyOf = q => q.subject + '||' + q.chapter;
+    const pyqSubjects = SUBJECTS.filter(s => allPyq.some(q => q.subject === s));
+    if (wpState.subject!=='All' && !pyqSubjects.includes(wpState.subject)) wpState.subject='All';
+    const subjectCounts = {};
+    for (const q of allPyq) subjectCounts[q.subject] = (subjectCounts[q.subject]||0)+1;
+    const subjectScoped = allPyq.filter(q => wpState.subject==='All' || q.subject===wpState.subject);
+    const chapterCounts = new Map();
+    for (const q of subjectScoped) {
+      const k = chapterKeyOf(q);
+      chapterCounts.set(k, (chapterCounts.get(k)||0)+1);
+    }
+    const chapterKeys = Array.from(chapterCounts.keys()).sort((a,b) => {
+      const [sa,ca] = a.split('||'), [sb,cb] = b.split('||');
+      return sa===sb ? ca.localeCompare(cb) : pyqSubjects.indexOf(sa)-pyqSubjects.indexOf(sb);
+    });
+    if (wpState.chapterKey!=='All' && !chapterKeys.includes(wpState.chapterKey)) wpState.chapterKey='All';
+    const years = Array.from(new Set(subjectScoped.map(q=>q.examYear))).sort((a,b)=>b-a);
     if (wpState.year!=='All' && !years.some(y=>String(y)===String(wpState.year))) wpState.year='All';
-    const filtered = allPyq.filter(q =>
-      (wpState.chapter==='All'||q.chapter===wpState.chapter) &&
+    const filtered = subjectScoped.filter(q =>
+      (wpState.chapterKey==='All'||chapterKeyOf(q)===wpState.chapterKey) &&
       (wpState.type==='All'||q.type===wpState.type) &&
       (wpState.year==='All'||String(q.examYear)===String(wpState.year)));
     const total = filtered.length;
@@ -1020,22 +1068,40 @@
     const pageItems = filtered.slice(start, start+wpState.pageSize);
     const numCount = filtered.filter(q=>q.type==='NUMERICAL').length;
     const mcqCount = total - numCount;
+    const allYears = Array.from(new Set(allPyq.map(q=>q.examYear))).sort((a,b)=>b-a);
+    const yearRange = allYears.length ? allYears[allYears.length-1]+'–'+allYears[0] : '—';
+    const chapterOptionHtml = (() => {
+      const optionFor = k => {
+        const ch = k.split('||').slice(1).join('||');
+        return '<option value="'+esc(k)+'" '+(wpState.chapterKey===k?'selected':'')+'>'+esc(ch)+' ('+chapterCounts.get(k)+')</option>';
+      };
+      if (wpState.subject!=='All') return chapterKeys.map(optionFor).join('');
+      return pyqSubjects.map(sub => {
+        const keys = chapterKeys.filter(k=>k.startsWith(sub+'||'));
+        return keys.length ? '<optgroup label="'+esc(sub)+'">'+keys.map(optionFor).join('')+'</optgroup>' : '';
+      }).join('');
+    })();
+    const subjectOptionHtml = pyqSubjects.map(s=>'<option value="'+esc(s)+'" '+(wpState.subject===s?'selected':'')+'>'+esc(s)+' ('+subjectCounts[s]+')</option>').join('');
+    const yearOptionHtml = years.map(y=>'<option value="'+y+'" '+(String(wpState.year)===String(y)?'selected':'')+'>'+y+'</option>').join('');
 
     let itemsHtml = '';
-    let lastChapter = null;
+    let lastChapterKey = null;
     for (const q of pageItems) {
-      if (q.chapter !== lastChapter) {
-        lastChapter = q.chapter;
-        itemsHtml += '<div class="wp-chapter-head"><div><h2>'+esc(q.chapter)+'</h2><div class="muted">'+chapterCounts[q.chapter]+' questions in this chapter</div></div><button class="btn btn-secondary btn-sm" data-practice-chapter="'+esc(q.chapter)+'">Practice this chapter</button></div>';
+      const ck = chapterKeyOf(q);
+      if (ck !== lastChapterKey) {
+        lastChapterKey = ck;
+        itemsHtml += '<div class="wp-chapter-head"><div><div class="wp-chapter-subject">'+esc(q.subject)+'</div><h2>'+esc(q.chapter)+'</h2><div class="muted">'+chapterCounts.get(ck)+' questions in this chapter</div></div><button class="btn btn-secondary btn-sm" data-practice-subject="'+esc(q.subject)+'" data-practice-chapter="'+esc(q.chapter)+'">Practice this chapter</button></div>';
       }
       let ansHtml = '';
       if (q.type==='MCQ') {
-        ansHtml = '<div class="wp-answer-row"><span class="ans-label">Answer key:</span>'+q.options.map(o=>'<span class="ans-opt '+(o.id===q.correctAnswer?'correct':'')+'">'+esc(o.id)+'</span>').join('')+'<span class="ans-value">Correct option: '+esc(q.correctAnswer)+'</span></div>';
+        const correct = correctMcqParts(q);
+        const correctSet = new Set(correct);
+        ansHtml = '<div class="wp-answer-row"><span class="ans-label">Answer key:</span>'+q.options.map(o=>'<span class="ans-opt '+(correctSet.has(o.id)?'correct':'')+'">'+esc(o.id)+'</span>').join('')+'<span class="ans-value">Correct '+(correct.length>1?'options':'option')+': '+esc(correct.join(', '))+'</span></div>';
       } else {
         ansHtml = '<div class="wp-answer-row"><span class="ans-label">Answer key:</span><span class="ans-value numeric">'+esc(q.correctAnswer)+'</span></div>';
       }
       itemsHtml += '<div class="wp-card" id="wp-'+esc(q.id)+'">'+
-        '<div class="wp-head"><div><span class="wp-id">'+esc(q.pyqId||q.id)+'</span> <span class="wp-meta">'+esc(q.examMeta||'')+'</span></div><div class="wp-badges"><span class="badge pyq">PYQ</span><span class="badge" style="background:#eef2f5;color:#4a5a68">'+esc(q.type==='MCQ'?'MCQ':'Numerical')+'</span></div></div>'+
+        '<div class="wp-head"><div><span class="wp-id">'+esc(q.pyqId||q.id)+'</span> <span class="wp-meta">'+esc(q.examMeta||'')+'</span></div><div class="wp-badges"><span class="badge pyq">PYQ</span><span class="badge" style="background:#eef2f5;color:#4a5a68">'+esc(q.subject)+'</span><span class="badge" style="background:#eef2f5;color:#4a5a68">'+esc(q.type==='MCQ'?'MCQ':'Numerical')+'</span>'+(isMultiAnswer(q)?'<span class="badge" style="background:#fff3cd;color:#8a5a00">Multiple correct</span>':'')+'</div></div>'+
         '<div class="wp-topic muted">'+esc(q.chapter)+' • '+esc(q.topic)+'</div>'+
         renderQuestionContent(q)+
         ansHtml+
@@ -1043,38 +1109,41 @@
     }
 
     app.innerHTML = layout('app-shell', topbar('problems')+
-      '<div class="page"><h1 class="page-title">Whole Problems — JEE Main Physics PYQs (2020–2026)</h1>'+
-      '<p class="page-sub">All '+allPyq.length+' image-based PYQs from the chapter-wise Physics bank. Every question image is shown exactly as in the source, with the official answer key mapped to the correct option/value.</p>'+
+      '<div class="page"><h1 class="page-title">Whole Problems — JEE Main PYQs (2020–2026)</h1>'+
+      '<p class="page-sub">All '+allPyq.length+' image-based PYQs from the chapter-wise '+esc(pyqSubjects.join(' & '))+' bank. Every question image is shown exactly as in the source, with the official answer key mapped to the correct option/value.</p>'+
       '<div class="grid grid-4" style="margin-bottom:18">'+
-        card('Total Problems', allPyq.length, 'Physics PYQs (2020–2026)', '')+
+        card('Total Problems', allPyq.length, pyqSubjects.join(' + ')+' PYQs ('+yearRange+')', '')+
         card('Filtered', total, mcqCount+' MCQ + '+numCount+' Numerical', '')+
-        card('Chapters', chapters.length, 'Chapter-wise sections', '')+
-        card('Years', years.length, years[years.length-1]+'–'+years[0], '')+
+        card('Chapters', new Set(allPyq.map(chapterKeyOf)).size, 'Subject-wise chapter sections', '')+
+        card('Years', allYears.length, yearRange, '')+
       '</div>'+
       '<div class="card" style="margin-bottom:18"><div class="wp-filters">'+
-        '<div><label class="muted">Chapter</label><select id="wpChapter"><option value="All">All chapters ('+allPyq.length+')</option>'+chapters.map(c=>'<option value="'+esc(c)+'" '+(wpState.chapter===c?'selected':'')+'>'+esc(c)+' ('+chapterCounts[c]+')</option>').join('')+'</select></div>'+
+        '<div><label class="muted">Subject</label><select id="wpSubject"><option value="All">All subjects ('+allPyq.length+')</option>'+subjectOptionHtml+'</select></div>'+
+        '<div><label class="muted">Chapter</label><select id="wpChapter"><option value="All">All chapters ('+subjectScoped.length+')</option>'+chapterOptionHtml+'</select></div>'+
         '<div><label class="muted">Question type</label><select id="wpType"><option value="All">All types</option><option value="MCQ" '+(wpState.type==='MCQ'?'selected':'')+'>MCQ</option><option value="NUMERICAL" '+(wpState.type==='NUMERICAL'?'selected':'')+'>Numerical</option></select></div>'+
-        '<div><label class="muted">Year</label><select id="wpYear"><option value="All">All years</option>'+years.map(y=>'<option value="'+y+'" '+(String(wpState.year)===String(y)?'selected':'')+'>'+y+'</option>').join('')+'</select></div>'+
+        '<div><label class="muted">Year</label><select id="wpYear"><option value="All">All years</option>'+yearOptionHtml+'</select></div>'+
         '<div style="align-self:flex-end"><button class="btn btn-secondary btn-sm" id="wpReset">Reset filters</button></div>'+
       '</div></div>'+
       (pageItems.length? itemsHtml : '<div class="empty">No questions match these filters.</div>')+
       (pages>1?'<div class="wp-pager"><button class="btn btn-secondary btn-sm" id="wpPrev" '+(wpState.page<=1?'disabled':'')+'>← Previous</button><span class="muted">Page '+wpState.page+' of '+pages+' • showing '+(start+1)+'–'+(start+pageItems.length)+' of '+total+'</span><button class="btn btn-secondary btn-sm" id="wpNext" '+(wpState.page>=pages?'disabled':'')+'>Next →</button></div>':'')+
       '</div>');
 
+    const selSub = document.getElementById('wpSubject');
+    if (selSub) selSub.addEventListener('change', e=>{ wpState.subject=e.target.value; wpState.page=1; renderWholeProblems(); });
     const selCh = document.getElementById('wpChapter');
-    if (selCh) selCh.addEventListener('change', e=>{ wpState.chapter=e.target.value; wpState.page=1; renderWholeProblems(); });
+    if (selCh) selCh.addEventListener('change', e=>{ wpState.chapterKey=e.target.value; wpState.page=1; renderWholeProblems(); });
     const selTy = document.getElementById('wpType');
     if (selTy) selTy.addEventListener('change', e=>{ wpState.type=e.target.value; wpState.page=1; renderWholeProblems(); });
     const selYr = document.getElementById('wpYear');
     if (selYr) selYr.addEventListener('change', e=>{ wpState.year=e.target.value; wpState.page=1; renderWholeProblems(); });
     const reset = document.getElementById('wpReset');
-    if (reset) reset.addEventListener('click', ()=>{ wpState.chapter='All'; wpState.type='All'; wpState.year='All'; wpState.page=1; renderWholeProblems(); });
+    if (reset) reset.addEventListener('click', ()=>{ wpState.subject='All'; wpState.chapterKey='All'; wpState.type='All'; wpState.year='All'; wpState.page=1; renderWholeProblems(); });
     const prev = document.getElementById('wpPrev');
     if (prev) prev.addEventListener('click', ()=>{ if (wpState.page>1) { wpState.page--; renderWholeProblems(); window.scrollTo({top:0,behavior:'smooth'}); } });
     const next = document.getElementById('wpNext');
     if (next) next.addEventListener('click', ()=>{ if (wpState.page<pages) { wpState.page++; renderWholeProblems(); window.scrollTo({top:0,behavior:'smooth'}); } });
     app.querySelectorAll('[data-practice-chapter]').forEach(btn=>btn.addEventListener('click', ()=>{
-      cfg.mode='pyq'; cfg.subjects=['Physics']; cfg.chapters=[btn.dataset.practiceChapter];
+      cfg.mode='pyq'; cfg.subjects=[btn.dataset.practiceSubject]; cfg.chapters=[btn.dataset.practiceChapter];
       location.hash='#/configure';
     }));
   }

@@ -212,6 +212,7 @@ tr:hover td{background:#fafcfd}
 .wp-filters select{padding:9px 10px;border:1px solid #ccd8e2;border-radius:8px;background:#fff;font:inherit;font-size:13px;color:#22303c;max-width:320px}
 .wp-chapter-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin:20px 0 12px;padding-bottom:8px;border-bottom:2px solid #e3e9ef}
 .wp-chapter-head h2{margin:0;font-size:20px;color:#13202b}
+.wp-chapter-subject{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:#0b5f8a;margin-bottom:2px}
 .wp-card{background:#fff;border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:14px}
 .wp-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
 .wp-id{font-weight:700;font-size:15px;color:#0b5f8a}
