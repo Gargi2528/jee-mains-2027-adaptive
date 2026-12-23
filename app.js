@@ -1,7 +1,7 @@
 (function () {
   'use strict';
 
-  const ALL_QUESTIONS = (window.JEE_QUESTIONS || []).concat(window.JEE_PYQ_QUESTIONS || [], window.JEE_CHEM_PYQ_QUESTIONS || []);
+  const ALL_QUESTIONS = (window.JEE_QUESTIONS || []).concat(window.JEE_PYQ_QUESTIONS || [], window.JEE_CHEM_PYQ_QUESTIONS || [], window.JEE_MATH_PYQ_QUESTIONS || []);
   const KNOWN_SOURCE_INSTITUTIONS = new Set(['NTA','Allen Career Institute','Aakash Institute','FIITJEE','Resonance','Narayana']);
   const REQUIRED_SOURCE_FIELDS = ['statement','sourceInstitution','sourceDocumentTitle','examYear','chapter','topic','sourceQuestionNumber','sourceUrlOrReference','verifiedAnswerStatus','solution'];
   function hasQuestionContent(q) {
